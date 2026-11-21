@@ -14,7 +14,9 @@ pub use accumulator::Accumulator;
 pub use brightness::{BrightnessController, platform_brightness_controller, prepare_brightness};
 pub use front_app::front_app;
 pub use media::{MediaController, MediaKey, platform_media_controller};
-pub use pointer::{MAX_POINTER_PIXELS_PER_CALL, PointerController, platform_pointer_controller};
+pub use pointer::{
+    MAX_POINTER_PIXELS_PER_CALL, PointerController, TouchPhase, platform_pointer_controller,
+};
 pub use scroll::{MAX_PIXELS_PER_CALL, ScrollController, platform_scroll_controller};
 pub use shortcut::{Key, KeyCombo, NamedKey, ShortcutController, platform_shortcut_controller};
 

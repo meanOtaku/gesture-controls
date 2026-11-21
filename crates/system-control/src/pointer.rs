@@ -1,5 +1,16 @@
 use crate::ControlError;
 
+/// A touch at a spot on the screen, sent to the app under it as its own input: the mouse's pointer does not move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchPhase {
+    /// The finger comes down: the left button goes down at the spot, in the app whose window is there.
+    Down,
+    /// The finger moves while down: a drag, to the same app.
+    Move,
+    /// The finger lifts: the button comes up, in the same app.
+    Up,
+}
+
 /// Moves the mouse pointer and presses its left button.
 pub trait PointerController: Send + Sync {
     /// Moves the pointer by whole pixels, right and down positive. With `dragging` the left button is down, so the
@@ -21,6 +32,13 @@ pub trait PointerController: Send + Sync {
     fn move_to_main_screen(&self, _x: f64, _y: f64, _dragging: bool) -> Result<(), ControlError> {
         Err(ControlError::Unsupported(
             "putting the pointer at a spot on the screen",
+        ))
+    }
+    /// A touch at these fractions of the main screen, delivered to the app whose window is there without moving the
+    /// mouse's pointer. `Unsupported` where the platform cannot send input to one app.
+    fn touch_main_screen(&self, _x: f64, _y: f64, _phase: TouchPhase) -> Result<(), ControlError> {
+        Err(ControlError::Unsupported(
+            "touching the screen without the mouse",
         ))
     }
 }
@@ -76,11 +94,139 @@ mod macos {
         ) -> i32;
         fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGMainDisplayID() -> u32;
+        fn CGEventPostToPid(pid: i32, event: *mut c_void);
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
+        fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CGRect) -> bool;
+        static kCGWindowOwnerPID: *const c_void;
+        static kCGWindowNumber: *const c_void;
+        static kCGWindowBounds: *const c_void;
+        static kCGWindowAlpha: *const c_void;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(object: *const c_void);
+        fn CFArrayGetCount(array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+        fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> bool;
+    }
+
+    const CF_NUMBER_SINT64: isize = 4;
+    const CF_NUMBER_FLOAT64: isize = 6;
+    const ON_SCREEN_ONLY: u32 = 1;
+    const EXCLUDE_DESKTOP_ELEMENTS: u32 = 16;
+    /// The fields of a mouse event that name the window it is for, so the app gives it to that window.
+    const WINDOW_UNDER_POINTER: u32 = 91;
+    const WINDOW_THAT_CAN_HANDLE: u32 = 92;
+    /// A window this small of the app's own is its pointer, which is see-through to touches.
+    const OWN_POINTER_MAX_SIZE: f64 = 64.0;
+
+    fn number(dict: *const c_void, key: *const c_void, kind: isize) -> Option<f64> {
+        // SAFETY: `dict` is a live CFDictionary from the window list; the value is read only if it is there.
+        unsafe {
+            let value = CFDictionaryGetValue(dict, key);
+            if value.is_null() {
+                return None;
+            }
+            if kind == CF_NUMBER_FLOAT64 {
+                let mut out = 0f64;
+                CFNumberGetValue(value, kind, (&mut out as *mut f64).cast()).then_some(out)
+            } else {
+                let mut out = 0i64;
+                CFNumberGetValue(value, kind, (&mut out as *mut i64).cast()).then_some(out as f64)
+            }
+        }
+    }
+
+    /// The app (its process id) and window under `at`, topmost first, leaving out this app's own pointer.
+    fn window_at(at: CGPoint) -> Option<(i32, i64)> {
+        let own = i64::from(std::process::id());
+        // SAFETY: the list is checked for null, read while alive, then released.
+        unsafe {
+            let list = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0);
+            if list.is_null() {
+                return None;
+            }
+            let mut found = None;
+            for index in 0..CFArrayGetCount(list) {
+                let dict = CFArrayGetValueAtIndex(list, index);
+                let bounds_dict = CFDictionaryGetValue(dict, kCGWindowBounds);
+                let mut bounds = CGRect {
+                    origin: CGPoint { x: 0.0, y: 0.0 },
+                    size: CGSize {
+                        width: 0.0,
+                        height: 0.0,
+                    },
+                };
+                if bounds_dict.is_null()
+                    || !CGRectMakeWithDictionaryRepresentation(bounds_dict, &mut bounds)
+                {
+                    continue;
+                }
+                let inside = at.x >= bounds.origin.x
+                    && at.x < bounds.origin.x + bounds.size.width
+                    && at.y >= bounds.origin.y
+                    && at.y < bounds.origin.y + bounds.size.height;
+                if !inside {
+                    continue;
+                }
+                let alpha = number(dict, kCGWindowAlpha, CF_NUMBER_FLOAT64).unwrap_or(1.0);
+                let (Some(pid), Some(window)) = (
+                    number(dict, kCGWindowOwnerPID, CF_NUMBER_SINT64),
+                    number(dict, kCGWindowNumber, CF_NUMBER_SINT64),
+                ) else {
+                    continue;
+                };
+                let own_pointer = pid as i64 == own
+                    && bounds.size.width <= OWN_POINTER_MAX_SIZE
+                    && bounds.size.height <= OWN_POINTER_MAX_SIZE;
+                // Invisible windows (shadows, overlays) are not what is touched.
+                if own_pointer || alpha <= 0.01 {
+                    continue;
+                }
+                found = Some((pid as i32, window as i64));
+                break;
+            }
+            CFRelease(list);
+            found
+        }
+    }
+
+    fn post_to(
+        pid: i32,
+        window: i64,
+        kind: u32,
+        at: CGPoint,
+        click_state: Option<i64>,
+    ) -> Result<(), ControlError> {
+        // SAFETY: the event is checked for null, posted, then released.
+        unsafe {
+            let event = CGEventCreateMouseEvent(std::ptr::null(), kind, at, LEFT_BUTTON);
+            if event.is_null() {
+                return Err(ControlError::Backend(
+                    "could not create a mouse event".into(),
+                ));
+            }
+            if let Some(state) = click_state {
+                CGEventSetIntegerValueField(event, CLICK_STATE, state);
+            }
+            CGEventSetIntegerValueField(event, WINDOW_UNDER_POINTER, window);
+            CGEventSetIntegerValueField(event, WINDOW_THAT_CAN_HANDLE, window);
+            CGEventPostToPid(pid, event);
+            CFRelease(event);
+        }
+        Ok(())
+    }
+
+    /// Where on the main screen these fractions are.
+    fn main_screen_point(x: f64, y: f64) -> CGPoint {
+        // SAFETY: a plain query.
+        let bounds = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+        CGPoint {
+            x: bounds.origin.x + x.clamp(0.0, 1.0) * (bounds.size.width - 1.0).max(0.0),
+            y: bounds.origin.y + y.clamp(0.0, 1.0) * (bounds.size.height - 1.0).max(0.0),
+        }
     }
 
     const LEFT_MOUSE_DOWN: u32 = 1;
@@ -161,7 +307,11 @@ mod macos {
         Ok(())
     }
 
-    pub struct MacOsPointer;
+    /// The app and window a touch came down on: the rest of it goes there too.
+    #[derive(Default)]
+    pub struct MacOsPointer {
+        touched: std::sync::Mutex<Option<(i32, i64)>>,
+    }
 
     impl PointerController for MacOsPointer {
         fn screen_size(&self) -> Option<(f64, f64)> {
@@ -210,12 +360,7 @@ mod macos {
                 return Ok(());
             }
             trusted()?;
-            // SAFETY: a plain query.
-            let bounds = unsafe { CGDisplayBounds(CGMainDisplayID()) };
-            let at = CGPoint {
-                x: bounds.origin.x + x.clamp(0.0, 1.0) * (bounds.size.width - 1.0).max(0.0),
-                y: bounds.origin.y + y.clamp(0.0, 1.0) * (bounds.size.height - 1.0).max(0.0),
-            };
+            let at = main_screen_point(x, y);
             post(
                 if dragging {
                     LEFT_MOUSE_DRAGGED
@@ -225,6 +370,37 @@ mod macos {
                 at,
                 None,
             )
+        }
+
+        fn touch_main_screen(&self, x: f64, y: f64, phase: TouchPhase) -> Result<(), ControlError> {
+            if !(x.is_finite() && y.is_finite()) {
+                return Ok(());
+            }
+            trusted()?;
+            let at = main_screen_point(x, y);
+            let mut touched = self
+                .touched
+                .lock()
+                .map_err(|_| ControlError::Backend("the touch state is unusable".into()))?;
+            match phase {
+                TouchPhase::Down => {
+                    let Some((pid, window)) = window_at(at) else {
+                        return Err(ControlError::Backend(
+                            "there is no window under the pointer to touch".into(),
+                        ));
+                    };
+                    *touched = Some((pid, window));
+                    post_to(pid, window, LEFT_MOUSE_DOWN, at, Some(1))
+                }
+                TouchPhase::Move => match *touched {
+                    Some((pid, window)) => post_to(pid, window, LEFT_MOUSE_DRAGGED, at, None),
+                    None => Ok(()),
+                },
+                TouchPhase::Up => match touched.take() {
+                    Some((pid, window)) => post_to(pid, window, LEFT_MOUSE_UP, at, Some(1)),
+                    None => Ok(()),
+                },
+            }
         }
     }
 }
@@ -352,7 +528,7 @@ impl PointerController for UnsupportedPointer {
 pub fn platform_pointer_controller() -> Box<dyn PointerController> {
     #[cfg(target_os = "macos")]
     {
-        Box::new(macos::MacOsPointer)
+        Box::new(macos::MacOsPointer::default())
     }
     #[cfg(target_os = "linux")]
     {

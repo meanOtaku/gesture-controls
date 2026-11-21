@@ -14,7 +14,7 @@ use serde::Serialize;
 use system_control::{
     Accumulator, BrightnessController, ControlError, KeyCombo, MAX_PIXELS_PER_CALL,
     MAX_POINTER_PIXELS_PER_CALL, MediaController, MediaKey, PointerController, ScrollController,
-    ShortcutController, platform_brightness_controller, platform_media_controller,
+    ShortcutController, TouchPhase, platform_brightness_controller, platform_media_controller,
     platform_pointer_controller, platform_scroll_controller, platform_shortcut_controller,
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -123,6 +123,8 @@ pub struct Core {
     pointer_down: bool,
     /// Where our own pointer is, as fractions of the main screen, while it is shown.
     own_point: Option<(f64, f64)>,
+    /// A finger is down on our own pointer, in the app it touched.
+    touching: bool,
     last_pressed: HashMap<Action, Instant>,
 }
 
@@ -144,6 +146,7 @@ impl Core {
             pointer_y: Accumulator::default(),
             pointer_down: false,
             own_point: None,
+            touching: false,
             last_pressed: HashMap::new(),
         }
     }
@@ -175,15 +178,20 @@ impl Core {
             }
             PointerEvent::Point { x, y } => {
                 self.own_point = Some((x, y));
-                // The mouse's pointer stays put, except in a drag, which it carries out.
+                if self.touching {
+                    // A finger down drags, in the app it touched.
+                    return self.pointer.touch_main_screen(x, y, TouchPhase::Move);
+                }
+                // Where touches cannot be sent, the mouse's pointer stays put except in a drag, which it carries out.
                 if self.pointer_down {
                     return self.pointer.move_to_main_screen(x, y, true);
                 }
                 Ok(())
             }
             PointerEvent::PointEnd => {
+                let lifted = self.lift();
                 self.own_point = None;
-                Ok(())
+                lifted
             }
             PointerEvent::Click => {
                 self.go_to_own_point()?;
@@ -195,14 +203,28 @@ impl Core {
                 self.pointer.click()
             }
             PointerEvent::Press => {
-                if self.pointer_down {
+                if self.pointer_down || self.touching {
                     return Ok(());
+                }
+                if let Some((x, y)) = self.own_point {
+                    // Our own pointer is its own input: the touch goes to the app under it, the mouse stays put.
+                    match self.pointer.touch_main_screen(x, y, TouchPhase::Down) {
+                        Ok(()) => {
+                            self.touching = true;
+                            return Ok(());
+                        }
+                        Err(ControlError::Unsupported(_)) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
                 self.go_to_own_point()?;
                 self.pointer_down = true;
                 self.pointer.button(true)
             }
             PointerEvent::Release => {
+                if self.touching {
+                    return self.lift();
+                }
                 if !self.pointer_down {
                     return Ok(());
                 }
@@ -210,6 +232,16 @@ impl Core {
                 self.pointer.button(false)
             }
         }
+    }
+
+    /// Lifts a finger that is down on our own pointer.
+    fn lift(&mut self) -> Result<(), ControlError> {
+        if !self.touching {
+            return Ok(());
+        }
+        self.touching = false;
+        let (x, y) = self.own_point.unwrap_or((0.5, 0.5));
+        self.pointer.touch_main_screen(x, y, TouchPhase::Up)
     }
 
     /// With our own pointer shown, a click lands where it is: the mouse's pointer goes there first.
@@ -288,6 +320,8 @@ impl Core {
             Action::Pointer => {
                 self.pointer_x.clear();
                 self.pointer_y.clear();
+                // Never leave a finger down either.
+                let _ = self.lift();
                 self.own_point = None;
                 if self.pointer_down {
                     // Pointer mode ended with the button down: never leave it held.
@@ -517,6 +551,14 @@ mod tests {
                 .push(format!("{kind} {x} {y}"));
             Ok(())
         }
+        fn touch_main_screen(&self, x: f64, y: f64, phase: TouchPhase) -> Result<(), ControlError> {
+            self.0
+                .lock()
+                .unwrap()
+                .pointer
+                .push(format!("touch {phase:?} {x} {y}"));
+            Ok(())
+        }
     }
 
     impl MediaController for FakeMedia {
@@ -624,28 +666,27 @@ mod tests {
     }
 
     #[test]
-    fn our_own_pointer_leaves_the_mouse_alone_until_a_click_or_drag_takes_it_there() {
+    fn our_own_pointer_is_its_own_input_touching_the_app_under_it_and_never_moving_the_mouse() {
         let (mut core, log) = core(1.0);
         let point = |x, y| PointerEvent::Point { x, y };
         core.pointer(point(0.2, 0.3)).unwrap();
         core.pointer(point(0.25, 0.3)).unwrap();
         assert!(log.lock().unwrap().pointer.is_empty());
-        core.pointer(PointerEvent::Click).unwrap();
         core.pointer(PointerEvent::Press).unwrap();
         core.pointer(point(0.5, 0.5)).unwrap();
         core.pointer(PointerEvent::Release).unwrap();
+        // A finger left down when pointer mode ends is lifted.
+        core.pointer(PointerEvent::Press).unwrap();
         core.pointer(PointerEvent::PointEnd).unwrap();
         core.pointer(PointerEvent::Click).unwrap(); // put away: a plain click where the mouse is
         assert_eq!(
             log.lock().unwrap().pointer,
             vec![
-                "go to 0.25 0.3",
-                "down",
-                "up",
-                "go to 0.25 0.3",
-                "down",
-                "drag to 0.5 0.5",
-                "up",
+                "touch Down 0.25 0.3",
+                "touch Move 0.5 0.5",
+                "touch Up 0.5 0.5",
+                "touch Down 0.5 0.5",
+                "touch Up 0.5 0.5",
                 "down",
                 "up"
             ]

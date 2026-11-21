@@ -544,7 +544,7 @@ export function RecipeEditor({ recipe, locations, modelLabels = [], cameraGestur
                 </label>
                 <p className="field-hint">
                   {ownPointer
-                    ? "A dot shows where you are looking, measured from the Center you capture on the Headphones page (capture it again if the dot is off). The mouse pointer stays put until you pinch: a click or drag happens at the dot. It covers the main screen."
+                    ? "A dot shows where you are looking, measured from the Center you capture on the Headphones page (capture it again if the dot is off). It is its own input, like a finger on a touchscreen: pinch in touches down at the dot, turning your head while pinched drags, and pinch out lifts. The mouse pointer never moves. It covers the main screen, above every window."
                     : "Moves the mouse pointer itself as your head turns."}
                 </p>
               </div>

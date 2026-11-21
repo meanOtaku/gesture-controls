@@ -25,6 +25,36 @@ pub fn prepare_window(app: &AppHandle) -> Result<(), String> {
     if let Err(error) = window.set_visible_on_all_workspaces(true) {
         warn!(%error, "the app's own pointer shows on this desktop only");
     }
+    #[cfg(target_os = "macos")]
+    above_everything(&window)?;
+    Ok(())
+}
+
+/// "Always on top" is only above ordinary windows: the menu bar, the Dock, menus and full-screen apps still cover it.
+/// The pointer goes at the screen saver's level, above all of them, on every space and beside full-screen apps.
+#[cfg(target_os = "macos")]
+fn above_everything(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+
+    /// NSScreenSaverWindowLevel.
+    const LEVEL: isize = 1000;
+    /// Can join all spaces (1), stationary (16), ignores cycling (64), full-screen auxiliary (256).
+    const BEHAVIOUR: usize = 1 | 16 | 64 | 256;
+    let ns_window = window
+        .ns_window()
+        .map_err(|e| e.to_string())?
+        .cast::<AnyObject>();
+    if ns_window.is_null() {
+        return Err("the pointer window has no native window".into());
+    }
+    // SAFETY: a live NSWindow, on the main thread (this runs from the app's setup), sent setters it understands.
+    unsafe {
+        let ns_window = &*ns_window;
+        let _: () = msg_send![ns_window, setLevel: LEVEL];
+        let _: () = msg_send![ns_window, setCollectionBehavior: BEHAVIOUR];
+        let _: () = msg_send![ns_window, setHasShadow: false];
+    }
     Ok(())
 }
 

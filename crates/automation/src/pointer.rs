@@ -481,6 +481,10 @@ impl PointerTracker {
     }
 
     fn clicks(&mut self, now_ns: Option<u64>, inputs: PointerInputs<'_>) {
+        if self.draws_own_pointer() {
+            self.touches(now_ns, inputs);
+            return;
+        }
         let config = &self.config;
         let released = inputs.edge(&config.release_label);
         let hold = inputs.held(&config.hold_label);
@@ -519,6 +523,41 @@ impl PointerTracker {
                 self.pressed = false;
                 self.hold_seen_ns = None;
             }
+        }
+    }
+
+    /// Our own pointer is touched like a screen: the press label puts the finger down at once (where the pointer was a
+    /// moment before), turning the head while it is down drags, and the release label lifts it. A finger left down with
+    /// neither the hold nor the release lifts by itself, 2 s after it came down or 1.5 s after the hold was last seen.
+    fn touches(&mut self, now_ns: Option<u64>, inputs: PointerInputs<'_>) {
+        let released = inputs.edge(&self.config.release_label);
+        let hold = inputs.held(&self.config.hold_label);
+        if released {
+            if self.pressed {
+                self.events.push(PointerEvent::Release);
+                self.pressed = false;
+            }
+            self.hold_seen_ns = None;
+            return;
+        }
+        if !self.pressed {
+            if inputs.edge(&self.config.press_label) {
+                self.rewind(now_ns);
+                self.events.push(PointerEvent::Press);
+                self.pressed = true;
+                // The hold is given the time a press has to show it before the finger lifts by itself.
+                self.hold_seen_ns = now_ns.map(|now| now + (PENDING_NS - HOLD_LOST_NS));
+            }
+            return;
+        }
+        if hold {
+            self.hold_seen_ns = now_ns;
+        } else if let (Some(now), Some(seen)) = (now_ns, self.hold_seen_ns)
+            && now.saturating_sub(seen) > HOLD_LOST_NS
+        {
+            self.events.push(PointerEvent::Release);
+            self.pressed = false;
+            self.hold_seen_ns = None;
         }
     }
 
@@ -1099,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pinch_puts_our_own_pointer_back_and_clicks_there() {
+    fn a_pinch_touches_our_own_pointer_down_where_it_was_drags_and_lifts() {
         let mut tracker = own(config());
         let center = Some(HeadAim {
             yaw_deg: 0.0,
@@ -1107,51 +1146,79 @@ mod tests {
             timestamp_ns: 0,
         });
         face(&mut tracker, 0, 0.0, 0.0, center);
-        // The pinch starts as the head is turning right; it is detected after the turn, with the pointer put back.
-        let mut events = Vec::new();
+        let step =
+            |tracker: &mut PointerTracker, at_ms: u64, yaw: f64, edges: &[&str], held: &[&str]| {
+                let (edges, held) = (set(edges), set(held));
+                let aim = HeadAim {
+                    yaw_deg: yaw,
+                    pitch_deg: 0.0,
+                    timestamp_ns: at_ms * MS,
+                };
+                let inputs = PointerInputs {
+                    edges: Some(&edges),
+                    held: Some(&held),
+                };
+                tracker.update_head(aim, center, Some(at_ms * MS), inputs);
+                tracker.take_events()
+            };
+        // The head turns right; the pinch is detected at the end of the turn.
+        let mut turned = Vec::new();
         for n in 0..50u64 {
-            let at = (1000 + n * 10) * MS;
-            let edges = set(if n == 49 { &["pinch_in"] } else { &[] });
-            let aim = HeadAim {
-                yaw_deg: -(n as f64) * 0.2,
-                pitch_deg: 0.0,
-                timestamp_ns: at,
-            };
-            let inputs = PointerInputs {
-                edges: Some(&edges),
-                held: None,
-            };
-            tracker.update_head(aim, center, Some(at), inputs);
-            events.extend(tracker.take_events());
+            turned.extend(step(
+                &mut tracker,
+                1000 + n * 10,
+                -(n as f64) * 0.2,
+                &[],
+                &[],
+            ));
         }
-        let before = events
+        let before = turned
             .iter()
             .rev()
-            .skip(1)
             .find_map(|event| match event {
                 PointerEvent::Point { x, .. } => Some(*x),
                 _ => None,
             })
             .unwrap();
-        let Some(PointerEvent::Point { x: back, .. }) = events.last() else {
-            panic!("{events:?}")
+        let down = step(&mut tracker, 1500, -10.0, &["pinch_in"], &[]);
+        // The finger comes down at once, where the pointer was a moment before (put back to the left).
+        let Some(PointerEvent::Point { x: back, .. }) = down.first() else {
+            panic!("{down:?}")
         };
         assert!(*back < before, "{back} {before}");
-        // Frozen while the press decides, then a click where it was put back.
-        let (frozen, _) = face(&mut tracker, 1500, -20.0, 0.0, center);
-        assert!(frozen.is_empty(), "{frozen:?}");
-        let edges = set(&["pinch_out"]);
-        let aim = HeadAim {
-            yaw_deg: -20.0,
-            pitch_deg: 0.0,
-            timestamp_ns: 2600 * MS,
-        };
-        let inputs = PointerInputs {
-            edges: Some(&edges),
-            held: None,
-        };
-        tracker.update_head(aim, center, Some(2600 * MS), inputs);
-        assert_eq!(tracker.take_events().first(), Some(&PointerEvent::Click));
+        assert!(down.contains(&PointerEvent::Press), "{down:?}");
+        // Turning the head while it is held drags; the release lifts it.
+        let mut dragged = Vec::new();
+        for n in 1..=50u64 {
+            dragged.extend(step(
+                &mut tracker,
+                1500 + n * 10,
+                -10.0 - n as f64 * 0.2,
+                &[],
+                &["pinch_hold"],
+            ));
+        }
+        assert!(
+            dragged
+                .iter()
+                .any(|e| matches!(e, PointerEvent::Point { .. }))
+        );
+        assert!(!dragged.contains(&PointerEvent::Release), "{dragged:?}");
+        let up = step(&mut tracker, 2100, -20.0, &["pinch_out"], &[]);
+        assert_eq!(up.first(), Some(&PointerEvent::Release));
+        // A finger left down with no hold and no release lifts by itself after 2 s.
+        step(&mut tracker, 3000, -20.0, &["pinch_in"], &[]);
+        let mut later = Vec::new();
+        for n in 1..=250u64 {
+            later.extend(step(&mut tracker, 3000 + n * 10, -20.0, &[], &[]));
+        }
+        assert_eq!(
+            later
+                .iter()
+                .filter(|e| **e == PointerEvent::Release)
+                .count(),
+            1
+        );
     }
 
     /// Runs `steps` updates 10 ms apart from `start`, each pointing a little further right, with these labels.
