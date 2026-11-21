@@ -303,7 +303,7 @@ function stageLabel(stage: RecipeStage, locationName: (id: string) => string, ge
     case "drive":
       return `${AXES.find((axis) => axis.value === stage.axis)?.label ?? stage.axis} wrist`;
     case "pointer":
-      return `${stage.source === "head" ? "Head" : "Hand"} moves the pointer (${stage.pressLabel} then ${stage.releaseLabel} clicks, ${stage.holdLabel} drags)`;
+      return `${stage.source !== "head" ? "Hand moves the pointer" : stage.ownPointer ? "Head moves the app's own pointer" : "Head moves the pointer"} (${stage.pressLabel} then ${stage.releaseLabel} clicks, ${stage.holdLabel} drags)`;
   }
 }
 

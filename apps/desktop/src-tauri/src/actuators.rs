@@ -69,6 +69,8 @@ pub fn merge_pointer_events(events: impl IntoIterator<Item = PointerEvent>) -> V
                 *dx += x;
                 *dy += y;
             }
+            // Only where our own pointer ends up matters.
+            (Some(last @ PointerEvent::Point { .. }), PointerEvent::Point { .. }) => *last = event,
             _ => merged.push(event),
         }
     }
@@ -119,6 +121,8 @@ pub struct Core {
     pointer_y: Accumulator,
     /// The left button is down because pointer mode pressed it.
     pointer_down: bool,
+    /// Where our own pointer is, as fractions of the main screen, while it is shown.
+    own_point: Option<(f64, f64)>,
     last_pressed: HashMap<Action, Instant>,
 }
 
@@ -139,6 +143,7 @@ impl Core {
             pointer_x: Accumulator::default(),
             pointer_y: Accumulator::default(),
             pointer_down: false,
+            own_point: None,
             last_pressed: HashMap::new(),
         }
     }
@@ -168,7 +173,20 @@ impl Core {
                 }
                 self.pointer.move_by(x, y, self.pointer_down)
             }
+            PointerEvent::Point { x, y } => {
+                self.own_point = Some((x, y));
+                // The mouse's pointer stays put, except in a drag, which it carries out.
+                if self.pointer_down {
+                    return self.pointer.move_to_main_screen(x, y, true);
+                }
+                Ok(())
+            }
+            PointerEvent::PointEnd => {
+                self.own_point = None;
+                Ok(())
+            }
             PointerEvent::Click => {
+                self.go_to_own_point()?;
                 if self.pointer_down {
                     // A click while the button is down would only let it go: do that, once.
                     self.pointer_down = false;
@@ -180,6 +198,7 @@ impl Core {
                 if self.pointer_down {
                     return Ok(());
                 }
+                self.go_to_own_point()?;
                 self.pointer_down = true;
                 self.pointer.button(true)
             }
@@ -191,6 +210,19 @@ impl Core {
                 self.pointer.button(false)
             }
         }
+    }
+
+    /// With our own pointer shown, a click lands where it is: the mouse's pointer goes there first.
+    fn go_to_own_point(&self) -> Result<(), ControlError> {
+        match self.own_point {
+            Some((x, y)) => self.pointer.move_to_main_screen(x, y, false),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether our own pointer is shown, and where.
+    pub fn own_point(&self) -> Option<(f64, f64)> {
+        self.own_point
     }
 
     /// Whether a press of `action` at `now` is allowed, recording it if so.
@@ -256,6 +288,7 @@ impl Core {
             Action::Pointer => {
                 self.pointer_x.clear();
                 self.pointer_y.clear();
+                self.own_point = None;
                 if self.pointer_down {
                     // Pointer mode ended with the button down: never leave it held.
                     self.pointer_down = false;
@@ -378,6 +411,7 @@ fn run_worker(app: AppHandle, rx: std::sync::mpsc::Receiver<Command>) {
                         let _ = core.pointer(event);
                     }
                     core.reset(Action::Pointer);
+                    crate::own_pointer::hide(&app);
                 }
                 Command::Reset(action) => {
                     pending.retain(|(a, _)| *a != action);
@@ -411,8 +445,17 @@ fn run_worker(app: AppHandle, rx: std::sync::mpsc::Receiver<Command>) {
                 report(&app, &mut failing, Action::Shortcut, result);
             }
         }
+        let drew = pointer
+            .iter()
+            .any(|event| matches!(event, PointerEvent::Point { .. } | PointerEvent::PointEnd));
         for event in merge_pointer_events(pointer) {
             report(&app, &mut failing, Action::Pointer, core.pointer(event));
+        }
+        if drew {
+            match core.own_point() {
+                Some((x, y)) => crate::own_pointer::show_at(&app, x, y),
+                None => crate::own_pointer::hide(&app),
+            }
         }
         for (action, fraction) in pending {
             report(&app, &mut failing, action, core.deliver(action, fraction));
@@ -463,6 +506,15 @@ mod tests {
                 .unwrap()
                 .pointer
                 .push(if down { "down" } else { "up" }.into());
+            Ok(())
+        }
+        fn move_to_main_screen(&self, x: f64, y: f64, dragging: bool) -> Result<(), ControlError> {
+            let kind = if dragging { "drag to" } else { "go to" };
+            self.0
+                .lock()
+                .unwrap()
+                .pointer
+                .push(format!("{kind} {x} {y}"));
             Ok(())
         }
     }
@@ -568,6 +620,41 @@ mod tests {
                 PointerEvent::MoveScreen { dx: 0.2, dy: 0.1 },
                 moves(1.0, 0.0)
             ]
+        );
+    }
+
+    #[test]
+    fn our_own_pointer_leaves_the_mouse_alone_until_a_click_or_drag_takes_it_there() {
+        let (mut core, log) = core(1.0);
+        let point = |x, y| PointerEvent::Point { x, y };
+        core.pointer(point(0.2, 0.3)).unwrap();
+        core.pointer(point(0.25, 0.3)).unwrap();
+        assert!(log.lock().unwrap().pointer.is_empty());
+        core.pointer(PointerEvent::Click).unwrap();
+        core.pointer(PointerEvent::Press).unwrap();
+        core.pointer(point(0.5, 0.5)).unwrap();
+        core.pointer(PointerEvent::Release).unwrap();
+        core.pointer(PointerEvent::PointEnd).unwrap();
+        core.pointer(PointerEvent::Click).unwrap(); // put away: a plain click where the mouse is
+        assert_eq!(
+            log.lock().unwrap().pointer,
+            vec![
+                "go to 0.25 0.3",
+                "down",
+                "up",
+                "go to 0.25 0.3",
+                "down",
+                "drag to 0.5 0.5",
+                "up",
+                "down",
+                "up"
+            ]
+        );
+        assert_eq!(core.own_point(), None);
+        // Of a run of places, only the last is drawn.
+        assert_eq!(
+            merge_pointer_events([point(0.1, 0.1), point(0.2, 0.2), PointerEvent::Click]),
+            vec![point(0.2, 0.2), PointerEvent::Click]
         );
     }
 

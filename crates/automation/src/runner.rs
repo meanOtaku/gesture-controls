@@ -55,6 +55,9 @@ pub struct Signals<'a> {
     pub hand_sign: f64,
     /// Where the head faces, from the latest headphone sample; `None` while the headphones are not connected.
     pub head_aim: Option<HeadAim>,
+    /// Where the head faced when Center was captured on the Headphones page, this session; our own pointer is
+    /// measured from it.
+    pub head_center: Option<HeadAim>,
 }
 
 /// A dial that a momentary step switched on switches itself off when it has not moved for this long, so a forgotten
@@ -159,6 +162,7 @@ impl RecipeRunner {
                 reverse_across,
                 reverse_up,
                 head_range,
+                own_pointer,
             }) => Some(PointerConfig {
                 pixels_per_degree: *pixels_per_degree,
                 press_label: press_label.clone(),
@@ -170,6 +174,7 @@ impl RecipeRunner {
                 reverse_across: *reverse_across,
                 reverse_up: *reverse_up,
                 head_range: *head_range,
+                own_pointer: *own_pointer,
             }),
             _ => None,
         }
@@ -418,7 +423,9 @@ impl RecipeRunner {
                 held: signals.models_held,
             };
             let acted = match (signals.head_aim, orientation) {
-                (Some(aim), _) if follows_head => tracker.update_head(aim, signals.now_ns, inputs),
+                (Some(aim), _) if follows_head => {
+                    tracker.update_head(aim, signals.head_center, signals.now_ns, inputs)
+                }
                 (_, Some(orientation)) => {
                     let hand_sign = if signals.hand_sign < 0.0 { -1.0 } else { 1.0 };
                     tracker.update(orientation, hand_sign, signals.now_ns, inputs)

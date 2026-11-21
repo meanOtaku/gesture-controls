@@ -723,3 +723,7 @@ number-flow-react {
 .inline-menu-body { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
 /* What is open in Labelling: a line of its own under the picker, so the picker keeps the row's width. */
 .labelling-open-hint { flex-basis: 100%; max-width: none; }
+
+/* The app's own pointer, alone in its click-through window: a ringed dot that reads on light and dark screens. */
+.own-pointer-shell { width:100%; height:100%; display:grid; place-items:center; }
+.own-pointer { width:18px; height:18px; border-radius:50%; background:rgba(255,64,64,.85); border:2px solid #fff; box-shadow:0 0 0 1px rgba(0,0,0,.55), 0 0 10px rgba(255,64,64,.6); }

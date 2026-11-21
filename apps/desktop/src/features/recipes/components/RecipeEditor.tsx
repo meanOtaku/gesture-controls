@@ -101,6 +101,7 @@ export function RecipeEditor({ recipe, locations, modelLabels = [], cameraGestur
   const [pointerSource, setPointerSource] = useState<PointerSource>(initialPointer.source ?? "watch");
   const [reverseAcross, setReverseAcross] = useState(initialPointer.reverseAcross ?? false);
   const [reverseUp, setReverseUp] = useState(initialPointer.reverseUp ?? false);
+  const [ownPointer, setOwnPointer] = useState(initialPointer.ownPointer ?? false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -188,7 +189,7 @@ export function RecipeEditor({ recipe, locations, modelLabels = [], cameraGestur
       rangeUp: HEAD_RANGE_UP_SPEC.defaultValue,
     };
     // The head always goes by its range; the hand has none.
-    const headRange = pointerSource === "head" ? { headRange: { acrossDegrees: rangeAcross, upDegrees: rangeUp } } : {};
+    const headRange = pointerSource === "head" ? { headRange: { acrossDegrees: rangeAcross, upDegrees: rangeUp }, ownPointer } : {};
     const last = pointer
       ? [{ kind: "pointer" as const, pixelsPerDegree: speed, pressLabel, holdLabel, releaseLabel, lookbackMs: Math.round(lookback), mode: pointerMode, source: pointerSource, reverseAcross, reverseUp, ...headRange }]
       : trigger
@@ -536,6 +537,17 @@ export function RecipeEditor({ recipe, locations, modelLabels = [], cameraGestur
           </div>
           {pointerSource === "head" && (
             <>
+              <div className="field">
+                <label className="recipe-switch">
+                  <Switch checked={ownPointer} onCheckedChange={setOwnPointer} />
+                  <span>Draw its own pointer</span>
+                </label>
+                <p className="field-hint">
+                  {ownPointer
+                    ? "A dot shows where you are looking, measured from the Center you capture on the Headphones page (capture it again if the dot is off). The mouse pointer stays put until you pinch: a click or drag happens at the dot. It covers the main screen."
+                    : "Moves the mouse pointer itself as your head turns."}
+                </p>
+              </div>
               <div className="recipe-row">
                 {field("rangeAcross")}
                 {field("rangeUp")}

@@ -22,6 +22,7 @@ import { usePendingActions } from "../shared/hooks/usePendingActions";
 import { useStableCallback } from "../shared/hooks/useStableCallback";
 import { VolumeKnob } from "../features/overlay/components/VolumeKnob";
 import { VolumeSlider } from "../features/overlay/components/VolumeSlider";
+import { OwnPointer } from "../features/overlay/components/OwnPointer";
 import {
   ACTION_ERROR_EVENT,
   PITCH_DETECTED_EVENT,
@@ -114,8 +115,9 @@ function TabFallback() {
 
 
 export default function App() {
-  const overlayWindow = new URLSearchParams(window.location.search).get("window") === "overlay";
-  return overlayWindow ? <OverlayApp /> : <MainApp />;
+  const which = new URLSearchParams(window.location.search).get("window");
+  if (which === "pointer") return <OwnPointer />;
+  return which === "overlay" ? <OverlayApp /> : <MainApp />;
 }
 
 function OverlayApp() {

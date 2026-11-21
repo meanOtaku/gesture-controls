@@ -191,6 +191,10 @@ pub enum Stage {
         /// Following the head, how far it turns to cross the screen; without one it moves at `pixels_per_degree`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head_range: Option<crate::HeadRange>,
+        /// Following the head, draw the app's own pointer where it faces, measured from Center, and leave the mouse's
+        /// pointer alone until a click takes it there.
+        #[serde(default)]
+        own_pointer: bool,
     },
     /// The wrist rotating about an axis, measured from where the hold began. Always the last stage; it
     /// supplies the continuous value. Movement inside `dead_zone_degrees` of the start is ignored, and

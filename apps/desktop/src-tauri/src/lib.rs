@@ -27,6 +27,7 @@ mod miss_recorder;
 mod mistakes;
 mod model_lab;
 mod overlay;
+mod own_pointer;
 mod recording_bundle;
 mod recording_sequence;
 mod sealed_test;
@@ -390,6 +391,9 @@ pub fn run() {
             miss_recorder::register_shortcut(&handle);
             automation::AutomationRuntime::spawn_front_app_watcher(handle.clone());
             overlay::prepare_window(&handle).map_err(std::io::Error::other)?;
+            if let Err(error) = own_pointer::prepare_window(&handle) {
+                tracing::warn!(%error, "the app's own pointer is unavailable");
+            }
             head_pose::spawn(handle.clone());
             drone::spawn_auto_connect(handle.clone());
 

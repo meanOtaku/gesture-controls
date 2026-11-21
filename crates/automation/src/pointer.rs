@@ -17,6 +17,12 @@
 //! scaling. The watch still switches pointer mode on and clicks. As there is no palm to turn, the head always moves the
 //! pointer, whatever the mode; the switch that turned pointer mode on turns it off again.
 //!
+//! **Our own pointer.** Following the head, the app can draw a pointer of its own instead of moving the mouse's: a dot
+//! at the spot the head faces, measured from where it faced when Center was captured on the Headphones page (or, with
+//! no Center, where it faced as pointer mode came on), the head range taking the head from one edge of the screen to
+//! the other. The mouse's pointer stays where it is until a click, which takes it to the dot and clicks there; a drag
+//! takes it along while the button is down.
+//!
 //! **Clicks.** A model detects a pinch about 0.4 s after it starts, and the pinch itself nudges the wrist. So when a
 //! press starts, the pointer is frozen and put back where it was a moment before, and the click lands where the user
 //! was pointing. A release soon after is a click. A hold detected first presses the button down (and the hand drags),
@@ -46,6 +52,11 @@ pub enum PointerEvent {
     Press,
     /// Let the left button go.
     Release,
+    /// Our own pointer is at these fractions of the screen, from its top left (0, 0) to its bottom right (1, 1).
+    /// The mouse's pointer stays put, except while its button is down, when it follows (a drag).
+    Point { x: f64, y: f64 },
+    /// Our own pointer is put away: pointer mode ended.
+    PointEnd,
 }
 
 /// How the hand moves the pointer.
@@ -92,6 +103,11 @@ pub struct HeadRange {
 /// The smallest and largest head range either way, in degrees.
 pub const MIN_HEAD_RANGE_DEGREES: f64 = 5.0;
 pub const MAX_HEAD_RANGE_DEGREES: f64 = 180.0;
+/// Our own pointer's head range when the step has none: the same as the editor's starting values.
+pub const DEFAULT_HEAD_RANGE: HeadRange = HeadRange {
+    across_degrees: 40.0,
+    up_degrees: 25.0,
+};
 
 impl HeadRange {
     pub fn is_valid(&self) -> bool {
@@ -135,6 +151,8 @@ pub struct PointerConfig {
     /// Following the head, how far it turns to cross the screen. With a range the pointer moves in proportion to the
     /// head, with no speed scaling; without one it moves `pixels_per_degree` like the hand.
     pub head_range: Option<HeadRange>,
+    /// Following the head, draw our own pointer where it faces ([`PointerEvent::Point`]) and leave the mouse's alone.
+    pub own_pointer: bool,
 }
 
 /// Movement slower than this, after smoothing, is tremor or sensor noise, and moves nothing. The watch's orientation
@@ -273,6 +291,11 @@ pub struct PointerTracker {
     /// As a trackpad, whether the hand is touching (palm down) now.
     touching: bool,
     events: Vec<PointerEvent>,
+    /// Our own pointer: where the head faced when pointer mode came on, used when there is no Center.
+    first_facing: Option<Pointing>,
+    /// Our own pointer: where it is now, and where it was lately (for putting it back as a press starts).
+    point: Option<(f64, f64)>,
+    points: VecDeque<(u64, f64, f64)>,
 }
 
 impl PointerTracker {
@@ -288,7 +311,15 @@ impl PointerTracker {
             smoothing: Smoothing::default(),
             touching: false,
             events: Vec::new(),
+            first_facing: None,
+            point: None,
+            points: VecDeque::new(),
         }
+    }
+
+    /// Whether our own pointer stands in for the mouse's.
+    fn draws_own_pointer(&self) -> bool {
+        self.config.own_pointer && self.config.source == PointerSource::Head
     }
 
     pub fn is_pressed(&self) -> bool {
@@ -317,6 +348,11 @@ impl PointerTracker {
         self.smoothing = Smoothing::default();
         self.touching = false;
         self.history.clear();
+        if self.point.take().is_some() {
+            self.events.push(PointerEvent::PointEnd);
+        }
+        self.points.clear();
+        self.first_facing = None;
     }
 
     /// One update with pointer mode on. Returns whether anything happened (the pointer moved or a button changed),
@@ -363,9 +399,11 @@ impl PointerTracker {
 
     /// One update with pointer mode on and the pointer following the head. `now_ns` is the watch's clock, which the
     /// clicks go by; the head's own timestamps pace its movement. The same head sample given again moves nothing.
+    /// `center` is where the head faced when Center was captured: our own pointer is measured from it.
     pub fn update_head(
         &mut self,
         aim: HeadAim,
+        center: Option<HeadAim>,
         now_ns: Option<u64>,
         inputs: PointerInputs<'_>,
     ) -> bool {
@@ -384,8 +422,62 @@ impl PointerTracker {
             heading: aim.yaw_deg,
             elevation: aim.pitch_deg.clamp(-89.0, 89.0),
         };
-        self.movement(facing, Some(aim.timestamp_ns));
+        if self.draws_own_pointer() {
+            let center = center.map(|c| Pointing {
+                heading: c.yaw_deg,
+                elevation: c.pitch_deg.clamp(-89.0, 89.0),
+            });
+            self.aim_own_pointer(facing, center, aim.timestamp_ns);
+        } else {
+            self.movement(facing, Some(aim.timestamp_ns));
+        }
         self.events.len() != before
+    }
+
+    /// Puts our own pointer where the head faces, measured from `center`.
+    fn aim_own_pointer(&mut self, raw: Pointing, center: Option<Pointing>, at_ns: u64) {
+        let seconds = match self.last.and_then(|(_, then)| then) {
+            Some(then) if at_ns > then => (at_ns - then) as f64 / 1e9,
+            _ => 0.0,
+        };
+        let now = self.smoothing.smooth(raw, seconds);
+        self.last = Some((now, Some(at_ns)));
+        let center = match center {
+            Some(center) => center,
+            None => *self.first_facing.get_or_insert(now),
+        };
+        if self.pending_ns.is_some() && self.point.is_some() {
+            // Frozen while a press is deciding what it is.
+            return;
+        }
+        let range = self.config.head_range.unwrap_or(DEFAULT_HEAD_RANGE);
+        // Turning left raises the yaw and moves the pointer left; looking up raises the pitch and moves it up.
+        let mut across = -shortest_delta(center.heading, now.heading) / range.across_degrees;
+        let mut up = (now.elevation - center.elevation) / range.up_degrees;
+        if self.config.reverse_across {
+            across = -across;
+        }
+        if self.config.reverse_up {
+            up = -up;
+        }
+        let x = (0.5 + across).clamp(0.0, 1.0);
+        let y = (0.5 - up).clamp(0.0, 1.0);
+        if self
+            .point
+            .is_some_and(|(px, py)| (px - x).abs() < 1e-4 && (py - y).abs() < 1e-4)
+        {
+            return;
+        }
+        self.point = Some((x, y));
+        self.events.push(PointerEvent::Point { x, y });
+        self.points.push_back((at_ns, x, y));
+        while self
+            .points
+            .front()
+            .is_some_and(|(then, _, _)| at_ns.saturating_sub(*then) > HISTORY_NS)
+        {
+            self.points.pop_front();
+        }
     }
 
     fn clicks(&mut self, now_ns: Option<u64>, inputs: PointerInputs<'_>) {
@@ -449,6 +541,19 @@ impl PointerTracker {
     fn rewind(&mut self, now_ns: Option<u64>) {
         // On the clock the moves were stamped with: the head's own, when it moves the pointer.
         let latest = self.last.and_then(|(_, at)| at);
+        if self.draws_own_pointer() {
+            let Some(now) = latest else { return };
+            let since = now.saturating_sub(self.config.lookback_ns);
+            let back = self.points.iter().find(|(at, _, _)| *at >= since).copied();
+            self.points.clear();
+            if let Some((_, x, y)) = back
+                && self.point != Some((x, y))
+            {
+                self.point = Some((x, y));
+                self.events.push(PointerEvent::Point { x, y });
+            }
+            return;
+        }
         let Some(now) = (match self.config.source {
             PointerSource::Watch => now_ns.or(latest),
             PointerSource::Head => latest,
@@ -538,6 +643,7 @@ mod tests {
             reverse_across: false,
             reverse_up: false,
             head_range: None,
+            own_pointer: false,
         }
     }
 
@@ -757,7 +863,7 @@ mod tests {
                 pitch_deg: pitch * f,
                 timestamp_ns: 7_000_000_000_000 + sample * 20 * MS,
             };
-            tracker.update_head(aim, Some(n * 10 * MS), PointerInputs::default());
+            tracker.update_head(aim, None, Some(n * 10 * MS), PointerInputs::default());
             events.extend(tracker.take_events());
         }
         moved(&events)
@@ -776,7 +882,7 @@ mod tests {
             timestamp_ns: 5,
         };
         for n in 0..50 {
-            still.update_head(aim, Some(n * 10 * MS), PointerInputs::default());
+            still.update_head(aim, None, Some(n * 10 * MS), PointerInputs::default());
         }
         assert_eq!(moved(&still.take_events()), (0.0, 0.0));
     }
@@ -801,7 +907,7 @@ mod tests {
                     pitch_deg: pitch * f,
                     timestamp_ns: n * 10 * MS,
                 };
-                tracker.update_head(aim, Some(n * 10 * MS), PointerInputs::default());
+                tracker.update_head(aim, None, Some(n * 10 * MS), PointerInputs::default());
                 events.extend(tracker.take_events());
             }
             assert!(
@@ -899,7 +1005,7 @@ mod tests {
                     edges: (n == 0).then_some(&edges),
                     held: None,
                 };
-                tracker.update_head(aim, Some(watch * MS), inputs);
+                tracker.update_head(aim, None, Some(watch * MS), inputs);
             }
             tracker.take_events()
         };
@@ -912,6 +1018,140 @@ mod tests {
             buttons(&look(&mut tracker, 1200, 1, &["pinch_out"])),
             vec![PointerEvent::Click]
         );
+    }
+
+    fn own(config: PointerConfig) -> PointerTracker {
+        head(PointerConfig {
+            own_pointer: true,
+            head_range: Some(HeadRange {
+                across_degrees: 40.0,
+                up_degrees: 20.0,
+            }),
+            ..config
+        })
+    }
+
+    /// Holds the head still at `(yaw, pitch)` for a second of samples 10 ms apart; returns where our pointer is.
+    fn face(
+        tracker: &mut PointerTracker,
+        from_ms: u64,
+        yaw: f64,
+        pitch: f64,
+        center: Option<HeadAim>,
+    ) -> (Vec<PointerEvent>, Option<(f64, f64)>) {
+        let mut events = Vec::new();
+        for n in 0..100 {
+            let at = (from_ms + n * 10) * MS;
+            let aim = HeadAim {
+                yaw_deg: yaw,
+                pitch_deg: pitch,
+                timestamp_ns: at,
+            };
+            tracker.update_head(aim, center, Some(at), PointerInputs::default());
+            events.extend(tracker.take_events());
+        }
+        let last = events.iter().rev().find_map(|event| match event {
+            PointerEvent::Point { x, y } => Some((*x, *y)),
+            _ => None,
+        });
+        (events, last)
+    }
+
+    fn near(point: Option<(f64, f64)>, x: f64, y: f64) -> bool {
+        point.is_some_and(|(px, py)| (px - x).abs() < 0.01 && (py - y).abs() < 0.01)
+    }
+
+    #[test]
+    fn our_own_pointer_is_where_the_head_faces_measured_from_center_and_the_mouse_is_left_alone() {
+        let center = Some(HeadAim {
+            yaw_deg: 30.0,
+            pitch_deg: 5.0,
+            timestamp_ns: 0,
+        });
+        let mut tracker = own(config());
+        // Facing Center: the middle of the screen.
+        let (events, point) = face(&mut tracker, 0, 30.0, 5.0, center);
+        assert!(near(point, 0.5, 0.5), "{point:?}");
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, PointerEvent::Point { .. })),
+            "the mouse never moves: {events:?}"
+        );
+        // A quarter of the range to the right (yaw falls) and up: a quarter of the screen right and up from the middle.
+        let (_, point) = face(&mut tracker, 1000, 20.0, 10.0, center);
+        assert!(near(point, 0.75, 0.25), "{point:?}");
+        // Past the range it stays on the screen.
+        let (_, point) = face(&mut tracker, 2000, -40.0, -40.0, center);
+        assert!(near(point, 1.0, 1.0), "{point:?}");
+        // Ending puts it away.
+        tracker.end();
+        assert_eq!(tracker.take_events(), vec![PointerEvent::PointEnd]);
+    }
+
+    #[test]
+    fn with_no_center_our_own_pointer_starts_in_the_middle() {
+        let mut tracker = own(config());
+        let (_, point) = face(&mut tracker, 0, 90.0, 0.0, None);
+        assert!(near(point, 0.5, 0.5), "{point:?}");
+        let (_, point) = face(&mut tracker, 1000, 100.0, 0.0, None);
+        assert!(near(point, 0.25, 0.5), "{point:?}");
+    }
+
+    #[test]
+    fn a_pinch_puts_our_own_pointer_back_and_clicks_there() {
+        let mut tracker = own(config());
+        let center = Some(HeadAim {
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            timestamp_ns: 0,
+        });
+        face(&mut tracker, 0, 0.0, 0.0, center);
+        // The pinch starts as the head is turning right; it is detected after the turn, with the pointer put back.
+        let mut events = Vec::new();
+        for n in 0..50u64 {
+            let at = (1000 + n * 10) * MS;
+            let edges = set(if n == 49 { &["pinch_in"] } else { &[] });
+            let aim = HeadAim {
+                yaw_deg: -(n as f64) * 0.2,
+                pitch_deg: 0.0,
+                timestamp_ns: at,
+            };
+            let inputs = PointerInputs {
+                edges: Some(&edges),
+                held: None,
+            };
+            tracker.update_head(aim, center, Some(at), inputs);
+            events.extend(tracker.take_events());
+        }
+        let before = events
+            .iter()
+            .rev()
+            .skip(1)
+            .find_map(|event| match event {
+                PointerEvent::Point { x, .. } => Some(*x),
+                _ => None,
+            })
+            .unwrap();
+        let Some(PointerEvent::Point { x: back, .. }) = events.last() else {
+            panic!("{events:?}")
+        };
+        assert!(*back < before, "{back} {before}");
+        // Frozen while the press decides, then a click where it was put back.
+        let (frozen, _) = face(&mut tracker, 1500, -20.0, 0.0, center);
+        assert!(frozen.is_empty(), "{frozen:?}");
+        let edges = set(&["pinch_out"]);
+        let aim = HeadAim {
+            yaw_deg: -20.0,
+            pitch_deg: 0.0,
+            timestamp_ns: 2600 * MS,
+        };
+        let inputs = PointerInputs {
+            edges: Some(&edges),
+            held: None,
+        };
+        tracker.update_head(aim, center, Some(2600 * MS), inputs);
+        assert_eq!(tracker.take_events().first(), Some(&PointerEvent::Click));
     }
 
     /// Runs `steps` updates 10 ms apart from `start`, each pointing a little further right, with these labels.

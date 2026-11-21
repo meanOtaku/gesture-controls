@@ -77,7 +77,7 @@ export type RecipeStage =
    * The last step of a "pointer" recipe: the hand moves the mouse pointer. A fresh `pressLabel` start freezes it (and
    * puts it back `lookbackMs` earlier); `releaseLabel` soon after clicks; `holdLabel` first presses the button for a drag.
    */
-  | { kind: "pointer"; pixelsPerDegree: number; pressLabel: string; holdLabel: string; releaseLabel: string; lookbackMs: number; mode?: PointerMode; source?: PointerSource; reverseAcross?: boolean; reverseUp?: boolean; headRange?: HeadRange };
+  | { kind: "pointer"; pixelsPerDegree: number; pressLabel: string; holdLabel: string; releaseLabel: string; lookbackMs: number; mode?: PointerMode; source?: PointerSource; reverseAcross?: boolean; reverseUp?: boolean; headRange?: HeadRange; ownPointer?: boolean };
 
 /** `held` counts while the label stays detected; `oneShot` for a moment after it is first detected (buttons only). */
 export type ModelHold = "held" | "oneShot";

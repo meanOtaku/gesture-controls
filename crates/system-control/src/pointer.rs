@@ -16,6 +16,13 @@ pub trait PointerController: Send + Sync {
     fn screen_size(&self) -> Option<(f64, f64)> {
         None
     }
+    /// Puts the pointer at these fractions of the main screen (the one with the menu bar), from its top left (0, 0)
+    /// to its bottom right (1, 1). With `dragging` the left button is down, so the move is a drag.
+    fn move_to_main_screen(&self, _x: f64, _y: f64, _dragging: bool) -> Result<(), ControlError> {
+        Err(ControlError::Unsupported(
+            "putting the pointer at a spot on the screen",
+        ))
+    }
 }
 
 /// The most one call may move, so a glitch cannot throw the pointer across the screen.
@@ -195,6 +202,28 @@ mod macos {
                 if down { LEFT_MOUSE_DOWN } else { LEFT_MOUSE_UP },
                 location()?,
                 Some(1),
+            )
+        }
+
+        fn move_to_main_screen(&self, x: f64, y: f64, dragging: bool) -> Result<(), ControlError> {
+            if !(x.is_finite() && y.is_finite()) {
+                return Ok(());
+            }
+            trusted()?;
+            // SAFETY: a plain query.
+            let bounds = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+            let at = CGPoint {
+                x: bounds.origin.x + x.clamp(0.0, 1.0) * (bounds.size.width - 1.0).max(0.0),
+                y: bounds.origin.y + y.clamp(0.0, 1.0) * (bounds.size.height - 1.0).max(0.0),
+            };
+            post(
+                if dragging {
+                    LEFT_MOUSE_DRAGGED
+                } else {
+                    MOUSE_MOVED
+                },
+                at,
+                None,
             )
         }
     }

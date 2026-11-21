@@ -19,6 +19,7 @@ fn pointer_stage() -> Stage {
         reverse_across: false,
         reverse_up: false,
         head_range: None,
+        own_pointer: false,
     }
 }
 
@@ -157,6 +158,7 @@ fn the_pointer_recipe_is_valid_and_its_step_belongs_to_it_alone() {
         reverse_across: false,
         reverse_up: false,
         head_range: None,
+        own_pointer: false,
     };
     assert_eq!(
         validate_recipe(&same_labels),

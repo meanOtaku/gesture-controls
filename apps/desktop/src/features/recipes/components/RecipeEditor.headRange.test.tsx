@@ -54,6 +54,18 @@ describe("the head range", () => {
     expect(onSave.mock.calls[0][0].stages[1]).toMatchObject({ source: "head", headRange: { acrossDegrees: 36, upDegrees: 18 } });
   });
 
+  it("can draw its own pointer instead of moving the mouse's, and says so", async () => {
+    const onSave = vi.fn().mockResolvedValue(null);
+    render(<RecipeEditor recipe={snapPointerRecipe(locations)} locations={locations} onSave={onSave} onCancel={() => undefined} />);
+    expect(screen.queryByRole("switch", { name: "Draw its own pointer" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Head" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Draw its own pointer" }));
+    expect(screen.getByText(/A dot shows where you are looking/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save recipe" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0].stages[1]).toMatchObject({ source: "head", ownPointer: true });
+  });
+
   it("is kept when a saved head pointer is opened again", async () => {
     const onSave = vi.fn().mockResolvedValue(null);
     const recipe = snapPointerRecipe(locations);

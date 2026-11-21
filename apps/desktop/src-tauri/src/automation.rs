@@ -374,6 +374,8 @@ pub struct Engine {
     head: Option<String>,
     /// Where the head faces, from the latest headphone sample, for a pointer that follows the head.
     head_aim: Option<HeadAim>,
+    /// Where the head faced when Center was captured, this session.
+    head_center: Option<HeadAim>,
     /// The app in front, as far as the host knows. A recipe for some apps only runs while one of them is.
     front_app: Option<String>,
     stem: bool,
@@ -440,6 +442,7 @@ impl Engine {
             tuning,
             head: None,
             head_aim: None,
+            head_center: None,
             front_app: None,
             stem: false,
             orientation: None,
@@ -725,6 +728,18 @@ impl Engine {
             .any(|recipe| recipe.enabled && !recipe.apps.is_empty())
     }
 
+    /// Where the head faced when Center was captured (`None` once the captures are forgotten).
+    pub fn set_head_center(&mut self, center: Option<HeadAim>) {
+        self.head_center = center;
+    }
+
+    /// Takes the latest headphone sample as Center; nothing without one.
+    pub fn capture_head_center(&mut self) {
+        if let Some(aim) = self.head_aim {
+            self.head_center = Some(aim);
+        }
+    }
+
     /// The latest headphone sample (`None` once they are gone). It only steps the recipes while a pointer that
     /// follows the head is on, so the headphones' stream costs nothing otherwise.
     pub fn set_head_aim(&mut self, aim: Option<HeadAim>) -> Effects {
@@ -969,6 +984,7 @@ impl Engine {
             orientation: self.orientation.as_ref().map(|o| o.quaternion),
             hand_sign: self.tuning.hand_sign(),
             head_aim: self.head_aim,
+            head_center: self.head_center,
         };
         // What each control's recipes want on screen, and the device of the recipe that wants it most.
         let mut volume = (
@@ -1349,6 +1365,22 @@ impl AutomationRuntime {
     /// A headphone sample, or `None` when the headphones disconnect; see [`Engine::set_head_aim`].
     pub fn set_head_aim(&self, app: &AppHandle, aim: Option<HeadAim>) {
         self.with_engine(app, |engine| engine.set_head_aim(aim));
+    }
+
+    /// Center was captured on the Headphones page: where the head faces now is the middle of our own pointer's screen.
+    pub fn capture_head_center(&self, app: &AppHandle) {
+        self.with_engine(app, |engine| {
+            engine.capture_head_center();
+            Effects::default()
+        });
+    }
+
+    /// The captures were forgotten (the headphones' frame was reset): our own pointer starts from where the head faces.
+    pub fn forget_head_center(&self, app: &AppHandle) {
+        self.with_engine(app, |engine| {
+            engine.set_head_center(None);
+            Effects::default()
+        });
     }
 
     pub fn set_stem(&self, app: &AppHandle, held: bool) {
@@ -2671,6 +2703,7 @@ mod tests {
             reverse_across: false,
             reverse_up: false,
             head_range: None,
+            own_pointer: false,
         });
         let mut engine = Engine::new(vec![recipe], Tuning::default());
         let loaded = set(&["snap_fingers", "pinch_in", "pinch_hold", "pinch_out"]);
@@ -2698,6 +2731,57 @@ mod tests {
     }
 
     #[test]
+    fn drawing_our_own_pointer_it_starts_from_center_and_the_mouse_is_left_alone() {
+        let mut recipe = model_recipe("snap_fingers", ModelHold::OneShot, Action::Pointer);
+        recipe.stages.push(Stage::Pointer {
+            pixels_per_degree: 10.0,
+            press_label: "pinch_in".into(),
+            hold_label: "pinch_hold".into(),
+            release_label: "pinch_out".into(),
+            lookback_ms: 400,
+            mode: automation::PointerMode::Mouse,
+            source: PointerSource::Head,
+            reverse_across: false,
+            reverse_up: false,
+            head_range: None,
+            own_pointer: true,
+        });
+        assert_eq!(validate_recipe(&recipe), Ok(()));
+        let mut engine = Engine::new(vec![recipe], Tuning::default());
+        let aim = |yaw: f64, n: u64| HeadAim {
+            yaw_deg: yaw,
+            pitch_deg: 0.0,
+            timestamp_ns: 80_000_000_000 + n * 10 * MS,
+        };
+        // Center is captured facing 10 degrees left; the head then faces straight ahead.
+        engine.set_head_aim(Some(aim(10.0, 0)));
+        engine.capture_head_center();
+        engine.observe_orientation(heading(0.0), 0, None);
+        engine.set_models(
+            set(&["snap_fingers", "pinch_in", "pinch_hold", "pinch_out"]),
+            set(&[]),
+            &["snap_fingers".to_string()],
+            &[],
+            0,
+        );
+        let mut events = Vec::new();
+        for n in 1..=200u64 {
+            events.extend(engine.set_head_aim(Some(aim(0.0, n))).pointer);
+        }
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, PointerEvent::Point { .. })),
+            "{events:?}"
+        );
+        // Ten degrees right of Center, of the 40 that cross the screen: a quarter of the way right of the middle.
+        let Some(PointerEvent::Point { x, y }) = events.last() else {
+            panic!("{events:?}")
+        };
+        assert!((x - 0.75).abs() < 0.01 && (y - 0.5).abs() < 0.01, "{x} {y}");
+    }
+
+    #[test]
     fn a_snap_switches_pointer_mode_on_the_hand_moves_the_pointer_a_pinch_clicks_and_losing_the_watch_lets_go()
      {
         let mut recipe = model_recipe("snap_fingers", ModelHold::OneShot, Action::Pointer);
@@ -2712,6 +2796,7 @@ mod tests {
             reverse_across: false,
             reverse_up: false,
             head_range: None,
+            own_pointer: false,
         });
         assert_eq!(validate_recipe(&recipe), Ok(()));
         let mut engine = Engine::new(vec![recipe], Tuning::default());

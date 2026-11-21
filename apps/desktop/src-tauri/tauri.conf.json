@@ -35,6 +35,21 @@
         "visible": false,
         "focus": false,
         "skipTaskbar": true
+      },
+      {
+        "label": "pointer",
+        "url": "index.html?window=pointer",
+        "title": "Pointer",
+        "width": 40,
+        "height": 40,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "visible": false,
+        "focus": false,
+        "skipTaskbar": true,
+        "shadow": false
       }
     ],
     "security": {

@@ -219,6 +219,7 @@ impl CalibrationRuntime {
             let events = engine.invalidate();
             (events, engine.state())
         };
+        app.state::<AutomationRuntime>().forget_head_center(app);
         handle_calibration_events(app, events);
         let _ = app.emit(CALIBRATION_STATE_EVENT, &state);
         Ok(state)
@@ -249,6 +250,10 @@ impl CalibrationRuntime {
                 .map_err(|error| error.to_string())?;
             (events, engine.state())
         };
+        if target.is_center() {
+            // The pointer drawn by the app is measured from here.
+            app.state::<AutomationRuntime>().capture_head_center(app);
+        }
         handle_calibration_events(app, events);
         let _ = app.emit(CALIBRATION_STATE_EVENT, &state);
         Ok(state)

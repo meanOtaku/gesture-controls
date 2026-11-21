@@ -44,7 +44,8 @@ function shareWithWatch(theme: AppTheme): void {
  */
 export function applyTheme(theme: AppTheme): boolean {
   const root = document.documentElement;
-  if (new URLSearchParams(window.location.search).get("window") === "overlay") {
+  const which = new URLSearchParams(window.location.search).get("window");
+  if (which === "overlay" || which === "pointer") {
     root.removeAttribute("data-theme");
     return false;
   }
