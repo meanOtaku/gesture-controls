@@ -4,5 +4,9 @@
 <dict>
   <key>NSCameraUsageDescription</key>
   <string>Spatial Gesture Control uses the camera to find the landmarks of your hand while you record gestures, so recordings can be labelled. Only the landmarks are saved, never the picture, and nothing leaves this computer.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Spatial Gesture Control connects to your watch over Bluetooth to read its motion and pulse, which the gesture models and recipes use.</string>
+  <key>NSMotionUsageDescription</key>
+  <string>Spatial Gesture Control reads where your headphones face, so looking at a screen location or moving the head pointer works.</string>
 </dict>
 </plist>

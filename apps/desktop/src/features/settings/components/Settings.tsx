@@ -5,6 +5,7 @@ import type { AppSettings, HeuristicGesture } from "../../../shared/protocol/eve
 import { AdvancedSection } from "../../../components/app/AdvancedSection";
 import { ApplySettingsFooter } from "./ApplySettingsFooter";
 import { AppearanceSection } from "./AppearanceSection";
+import { PermissionsSection } from "./PermissionsSection";
 import { BuiltInGesturesSection } from "./BuiltInGesturesSection";
 import { SteadyStartsSection } from "./SteadyStartsSection";
 import { HeadphonesSettingsSection } from "./HeadphonesSettingsSection";
@@ -145,6 +146,10 @@ export function Settings({
       {/* Outside the form: a theme applies at once, with nothing to apply or discard. */}
       <SettingsGroup id="appearance">
         <AppearanceSection />
+      </SettingsGroup>
+
+      <SettingsGroup id="permissions">
+        <PermissionsSection />
       </SettingsGroup>
     </main>
   );

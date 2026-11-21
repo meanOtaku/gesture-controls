@@ -15,6 +15,7 @@ import { listGestureDefinitions } from "../../gestureLibrary/gestureLibraryApi";
 import { pinchVolumeRecipe, snapPointerRecipe, blankRecipe, describeRecipe, offGesturesUsed, type DeviceKind } from "../recipeModel";
 import { ConflictAlerts } from "./ConflictAlerts";
 import { RecipeEditor } from "./RecipeEditor";
+import { PointerSimulator } from "./PointerSimulator";
 import { invoke } from "@tauri-apps/api/core";
 import { gestureGroups, isHeld } from "../../labels/gestures";
 import type { DatasetLabel } from "../../model-lab/types";
@@ -185,6 +186,12 @@ export function RecipesPage({ automation, calibration, pendingRecipeIds, error, 
           </ul>
         </CardContent>
       </Card>
+
+      {automation?.recipes.some((recipe) => recipe.action === "pointer") && (
+        <AdvancedSection storageKey="recipesPointerSimulator" title="Try the pointer without the watch and headphones" summary="A pad for where you look and buttons for the pinches">
+          <PointerSimulator recipes={automation.recipes} />
+        </AdvancedSection>
+      )}
 
       <AdvancedSection storageKey="recipesDevices" title="Virtual devices" summary="The knobs and faders your wrist turns: try each, or start a recipe with one">
         <VirtualDevices automation={automation} onMakeRecipe={startWithDevice} />

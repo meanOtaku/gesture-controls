@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 
-export type SettingsGroupId = "watch" | "gestures" | "headphones" | "appearance";
+export type SettingsGroupId = "watch" | "gestures" | "headphones" | "appearance" | "permissions";
 
 /** The page's groups, in the order they appear. */
 export const SETTINGS_GROUPS: { id: SettingsGroupId; title: string; summary: string }[] = [
@@ -8,6 +8,7 @@ export const SETTINGS_GROUPS: { id: SettingsGroupId; title: string; summary: str
   { id: "gestures", title: "Gestures", summary: "Which built-in wrist gestures are recognised, and how strong each has to be." },
   { id: "headphones", title: "Headphones", summary: "Head tracking from the headphones." },
   { id: "appearance", title: "Display", summary: "How the app looks. Applies at once." },
+  { id: "permissions", title: "Permissions", summary: "What macOS lets the app do: clicks and keys, the watch, the headphones and the camera." },
 ];
 
 const groupElementId = (id: SettingsGroupId) => `settings-group-${id}`;

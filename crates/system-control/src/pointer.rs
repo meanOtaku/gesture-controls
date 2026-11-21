@@ -94,130 +94,16 @@ mod macos {
         ) -> i32;
         fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGMainDisplayID() -> u32;
-        fn CGEventPostToPid(pid: i32, event: *mut c_void);
-        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
-        fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut CGRect) -> bool;
-        static kCGWindowOwnerPID: *const c_void;
-        static kCGWindowNumber: *const c_void;
-        static kCGWindowBounds: *const c_void;
-        static kCGWindowAlpha: *const c_void;
+        fn CGWarpMouseCursorPosition(at: CGPoint) -> i32;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(object: *const c_void);
-        fn CFArrayGetCount(array: *const c_void) -> isize;
-        fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
-        fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
-        fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> bool;
     }
 
-    const CF_NUMBER_SINT64: isize = 4;
-    const CF_NUMBER_FLOAT64: isize = 6;
-    const ON_SCREEN_ONLY: u32 = 1;
-    const EXCLUDE_DESKTOP_ELEMENTS: u32 = 16;
-    /// The fields of a mouse event that name the window it is for, so the app gives it to that window.
-    const WINDOW_UNDER_POINTER: u32 = 91;
-    const WINDOW_THAT_CAN_HANDLE: u32 = 92;
-    /// A window this small of the app's own is its pointer, which is see-through to touches.
-    const OWN_POINTER_MAX_SIZE: f64 = 64.0;
-
-    fn number(dict: *const c_void, key: *const c_void, kind: isize) -> Option<f64> {
-        // SAFETY: `dict` is a live CFDictionary from the window list; the value is read only if it is there.
-        unsafe {
-            let value = CFDictionaryGetValue(dict, key);
-            if value.is_null() {
-                return None;
-            }
-            if kind == CF_NUMBER_FLOAT64 {
-                let mut out = 0f64;
-                CFNumberGetValue(value, kind, (&mut out as *mut f64).cast()).then_some(out)
-            } else {
-                let mut out = 0i64;
-                CFNumberGetValue(value, kind, (&mut out as *mut i64).cast()).then_some(out as f64)
-            }
-        }
-    }
-
-    /// The app (its process id) and window under `at`, topmost first, leaving out this app's own pointer.
-    fn window_at(at: CGPoint) -> Option<(i32, i64)> {
-        let own = i64::from(std::process::id());
-        // SAFETY: the list is checked for null, read while alive, then released.
-        unsafe {
-            let list = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0);
-            if list.is_null() {
-                return None;
-            }
-            let mut found = None;
-            for index in 0..CFArrayGetCount(list) {
-                let dict = CFArrayGetValueAtIndex(list, index);
-                let bounds_dict = CFDictionaryGetValue(dict, kCGWindowBounds);
-                let mut bounds = CGRect {
-                    origin: CGPoint { x: 0.0, y: 0.0 },
-                    size: CGSize {
-                        width: 0.0,
-                        height: 0.0,
-                    },
-                };
-                if bounds_dict.is_null()
-                    || !CGRectMakeWithDictionaryRepresentation(bounds_dict, &mut bounds)
-                {
-                    continue;
-                }
-                let inside = at.x >= bounds.origin.x
-                    && at.x < bounds.origin.x + bounds.size.width
-                    && at.y >= bounds.origin.y
-                    && at.y < bounds.origin.y + bounds.size.height;
-                if !inside {
-                    continue;
-                }
-                let alpha = number(dict, kCGWindowAlpha, CF_NUMBER_FLOAT64).unwrap_or(1.0);
-                let (Some(pid), Some(window)) = (
-                    number(dict, kCGWindowOwnerPID, CF_NUMBER_SINT64),
-                    number(dict, kCGWindowNumber, CF_NUMBER_SINT64),
-                ) else {
-                    continue;
-                };
-                let own_pointer = pid as i64 == own
-                    && bounds.size.width <= OWN_POINTER_MAX_SIZE
-                    && bounds.size.height <= OWN_POINTER_MAX_SIZE;
-                // Invisible windows (shadows, overlays) are not what is touched.
-                if own_pointer || alpha <= 0.01 {
-                    continue;
-                }
-                found = Some((pid as i32, window as i64));
-                break;
-            }
-            CFRelease(list);
-            found
-        }
-    }
-
-    fn post_to(
-        pid: i32,
-        window: i64,
-        kind: u32,
-        at: CGPoint,
-        click_state: Option<i64>,
-    ) -> Result<(), ControlError> {
-        // SAFETY: the event is checked for null, posted, then released.
-        unsafe {
-            let event = CGEventCreateMouseEvent(std::ptr::null(), kind, at, LEFT_BUTTON);
-            if event.is_null() {
-                return Err(ControlError::Backend(
-                    "could not create a mouse event".into(),
-                ));
-            }
-            if let Some(state) = click_state {
-                CGEventSetIntegerValueField(event, CLICK_STATE, state);
-            }
-            CGEventSetIntegerValueField(event, WINDOW_UNDER_POINTER, window);
-            CGEventSetIntegerValueField(event, WINDOW_THAT_CAN_HANDLE, window);
-            CGEventPostToPid(pid, event);
-            CFRelease(event);
-        }
-        Ok(())
-    }
+    /// A touch that moves further than this, in points, before it lifts is a drag; less is a tap.
+    const TAP_SLOP: f64 = 8.0;
 
     /// Where on the main screen these fractions are.
     fn main_screen_point(x: f64, y: f64) -> CGPoint {
@@ -307,10 +193,17 @@ mod macos {
         Ok(())
     }
 
-    /// The app and window a touch came down on: the rest of it goes there too.
+    /// A finger that is down: where it came down, the app and window under it, and whether it has become a drag.
+    struct Touch {
+        start: CGPoint,
+        /// Where the mouse's pointer was as the finger came down: it goes back there once the touch is over.
+        mouse: CGPoint,
+        dragging: bool,
+    }
+
     #[derive(Default)]
     pub struct MacOsPointer {
-        touched: std::sync::Mutex<Option<(i32, i64)>>,
+        touched: std::sync::Mutex<Option<Touch>>,
     }
 
     impl PointerController for MacOsPointer {
@@ -382,24 +275,51 @@ mod macos {
                 .touched
                 .lock()
                 .map_err(|_| ControlError::Backend("the touch state is unusable".into()))?;
+            // Input sent to one app on its own is ignored by many (browsers, Electron apps), so a touch is a real
+            // click or drag at the spot, after which the mouse's pointer goes straight back to where it was: it is
+            // never seen to move, and every app, the Dock and the menu bar take the touch as they would a click.
             match phase {
                 TouchPhase::Down => {
-                    let Some((pid, window)) = window_at(at) else {
-                        return Err(ControlError::Backend(
-                            "there is no window under the pointer to touch".into(),
-                        ));
-                    };
-                    *touched = Some((pid, window));
-                    post_to(pid, window, LEFT_MOUSE_DOWN, at, Some(1))
+                    *touched = Some(Touch {
+                        start: at,
+                        mouse: location()?,
+                        dragging: false,
+                    });
+                    Ok(())
                 }
-                TouchPhase::Move => match *touched {
-                    Some((pid, window)) => post_to(pid, window, LEFT_MOUSE_DRAGGED, at, None),
-                    None => Ok(()),
-                },
-                TouchPhase::Up => match touched.take() {
-                    Some((pid, window)) => post_to(pid, window, LEFT_MOUSE_UP, at, Some(1)),
-                    None => Ok(()),
-                },
+                TouchPhase::Move => {
+                    let Some(touch) = touched.as_mut() else {
+                        return Ok(());
+                    };
+                    if !touch.dragging {
+                        if (at.x - touch.start.x).hypot(at.y - touch.start.y) <= TAP_SLOP {
+                            return Ok(());
+                        }
+                        touch.dragging = true;
+                        post(LEFT_MOUSE_DOWN, touch.start, Some(1))?;
+                    }
+                    post(LEFT_MOUSE_DRAGGED, at, None)
+                }
+                TouchPhase::Up => {
+                    let Some(touch) = touched.take() else {
+                        return Ok(());
+                    };
+                    let result = if touch.dragging {
+                        post(LEFT_MOUSE_UP, at, Some(1))
+                    } else {
+                        post(LEFT_MOUSE_DOWN, touch.start, Some(1))
+                            .and_then(|()| post(LEFT_MOUSE_UP, touch.start, Some(1)))
+                    };
+                    // Back where it was. The events above are queued, so the way back is queued after them: a jump
+                    // made at once would be overtaken by the last of them and leave the pointer at the touch.
+                    let back = post(MOUSE_MOVED, touch.mouse, None);
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    // SAFETY: a plain call with a point.
+                    unsafe {
+                        CGWarpMouseCursorPosition(touch.mouse);
+                    }
+                    result.and(back)
+                }
             }
         }
     }

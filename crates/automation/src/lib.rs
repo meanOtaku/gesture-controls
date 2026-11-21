@@ -29,9 +29,9 @@ pub use hammer::{HammerConfig, HammerDetector};
 pub use heuristics::HeuristicGestures;
 pub use pitch::{PitchConfig, PitchDetector, PitchDirection};
 pub use pointer::{
-    HeadAim, HeadRange, LIFT_TILT_DEGREES, MAX_HEAD_RANGE_DEGREES, MIN_HEAD_RANGE_DEGREES,
-    PointerConfig, PointerEvent, PointerInputs, PointerMode, PointerSource, PointerTracker,
-    TOUCH_TILT_DEGREES,
+    DEFAULT_HEAD_RANGE, HeadAim, HeadRange, LIFT_TILT_DEGREES, MAX_HEAD_RANGE_DEGREES,
+    MIN_HEAD_RANGE_DEGREES, PointerConfig, PointerEvent, PointerInputs, PointerMode, PointerSource,
+    PointerTracker, TOUCH_TILT_DEGREES,
 };
 pub use recipe::{
     Action, Axis, Hold, MAX_APP_NAME_CHARS, MAX_APPS, MAX_KEYS_CHARS, MAX_POINTER_LOOKBACK_MS,

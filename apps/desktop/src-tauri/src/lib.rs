@@ -12,6 +12,8 @@ mod automation;
 mod calibration;
 mod dataset_files;
 mod detector_events;
+#[cfg(debug_assertions)]
+mod dev_control;
 mod drone;
 mod export_copies;
 mod gesture_library;
@@ -28,6 +30,8 @@ mod mistakes;
 mod model_lab;
 mod overlay;
 mod own_pointer;
+mod permissions;
+mod pointer_simulator;
 mod recording_bundle;
 mod recording_sequence;
 mod sealed_test;
@@ -208,6 +212,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(automation::AutomationRuntime::default())
+        .manage(pointer_simulator::PointerSimulator::default())
         .manage(drone::DroneRuntime::default())
         .manage(label_runtime::LabelRuntimeHost::default())
         .manage(label_training::LabelTrainingRuntime::default())
@@ -241,6 +246,14 @@ pub fn run() {
             drone::drone_stop,
             label_runtime::get_label_runtime_status,
             miss_recorder::mark_miss,
+            permissions::get_permissions,
+            permissions::request_permission,
+            permissions::open_permission_settings,
+            permissions::reset_accessibility,
+            pointer_simulator::get_pointer_simulation,
+            pointer_simulator::set_pointer_simulation,
+            pointer_simulator::simulate_look,
+            pointer_simulator::simulate_labels,
             model_lab::attach_miss_camera,
             label_runtime::get_hand_steadiness,
             label_runtime::get_label_readiness,
@@ -391,6 +404,8 @@ pub fn run() {
             miss_recorder::register_shortcut(&handle);
             automation::AutomationRuntime::spawn_front_app_watcher(handle.clone());
             overlay::prepare_window(&handle).map_err(std::io::Error::other)?;
+            #[cfg(debug_assertions)]
+            dev_control::spawn(handle.clone());
             if let Err(error) = own_pointer::prepare_window(&handle) {
                 tracing::warn!(%error, "the app's own pointer is unavailable");
             }

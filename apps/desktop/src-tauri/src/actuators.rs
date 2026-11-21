@@ -18,7 +18,7 @@ use system_control::{
     platform_pointer_controller, platform_scroll_controller, platform_shortcut_controller,
 };
 use tauri::{AppHandle, Emitter, Manager};
-use tracing::warn;
+use tracing::{info, warn};
 
 pub const ACTION_ERROR_EVENT: &str = "automation-action-error";
 
@@ -210,6 +210,7 @@ impl Core {
                     // Our own pointer is its own input: the touch goes to the app under it, the mouse stays put.
                     match self.pointer.touch_main_screen(x, y, TouchPhase::Down) {
                         Ok(()) => {
+                            info!(x, y, "the app's own pointer touched down");
                             self.touching = true;
                             return Ok(());
                         }
@@ -241,7 +242,15 @@ impl Core {
         }
         self.touching = false;
         let (x, y) = self.own_point.unwrap_or((0.5, 0.5));
-        self.pointer.touch_main_screen(x, y, TouchPhase::Up)
+        let result = self.pointer.touch_main_screen(x, y, TouchPhase::Up);
+        match &result {
+            Ok(()) => info!(
+                x,
+                y, "the app's own pointer lifted: a tap or the end of a drag"
+            ),
+            Err(error) => warn!(%error, "the app's own pointer could not lift"),
+        }
+        result
     }
 
     /// With our own pointer shown, a click lands where it is: the mouse's pointer goes there first.
@@ -399,6 +408,10 @@ fn report(
             }
         }
         Err(error) => {
+            if matches!(error, ControlError::PermissionNeeded(_)) {
+                // Ask macOS straight away, so the refusal is a dialog and not only a line in the log.
+                crate::permissions::accessibility_refused();
+            }
             crate::miss_recorder::note(app, "action", format!("{action:?} failed: {error}"));
             if *failing != Some(action) {
                 *failing = Some(action);

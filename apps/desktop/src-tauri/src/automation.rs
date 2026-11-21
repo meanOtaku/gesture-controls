@@ -728,6 +728,68 @@ impl Engine {
             .any(|recipe| recipe.enabled && !recipe.apps.is_empty())
     }
 
+    /// Where the head faced when Center was captured, this session.
+    pub fn head_center(&self) -> Option<HeadAim> {
+        self.head_center
+    }
+
+    /// Every model label a recipe uses, for a stand-in to say they are all loaded.
+    pub fn model_labels_used(&self) -> BTreeSet<String> {
+        let mut labels = BTreeSet::new();
+        for recipe in &self.recipes {
+            for stage in &recipe.stages {
+                match stage {
+                    Stage::Model { label, .. } => {
+                        labels.insert(label.clone());
+                    }
+                    Stage::ModelPair {
+                        start_label,
+                        end_label,
+                    } => {
+                        labels.insert(start_label.clone());
+                        labels.insert(end_label.clone());
+                    }
+                    Stage::Pointer {
+                        press_label,
+                        hold_label,
+                        release_label,
+                        ..
+                    } => {
+                        labels.extend([
+                            press_label.clone(),
+                            hold_label.clone(),
+                            release_label.clone(),
+                        ]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        labels
+    }
+
+    /// The head range and directions of the first switched-on pointer that follows the head, for a stand-in to turn
+    /// "look here" into a head aim.
+    pub fn head_pointer_setup(&self) -> Option<(automation::HeadRange, bool, bool)> {
+        self.recipes
+            .iter()
+            .filter(|recipe| recipe.enabled)
+            .find_map(|recipe| match recipe.stages.last() {
+                Some(Stage::Pointer {
+                    source: PointerSource::Head,
+                    head_range,
+                    reverse_across,
+                    reverse_up,
+                    ..
+                }) => Some((
+                    head_range.unwrap_or(automation::DEFAULT_HEAD_RANGE),
+                    *reverse_across,
+                    *reverse_up,
+                )),
+                _ => None,
+            })
+    }
+
     /// Where the head faced when Center was captured (`None` once the captures are forgotten).
     pub fn set_head_center(&mut self, center: Option<HeadAim>) {
         self.head_center = center;
@@ -1213,6 +1275,8 @@ pub struct AutomationRuntime {
     /// When the app window last reported its camera while it had gestures running; `None` while it has not.
     camera_last: Mutex<Option<Instant>>,
     camera_watchdog_started: AtomicBool,
+    /// The pointer simulator stands in for the watch and headphones: their own samples and detections are ignored.
+    simulating: AtomicBool,
 }
 
 impl Default for AutomationRuntime {
@@ -1224,6 +1288,7 @@ impl Default for AutomationRuntime {
             announced_labels: Mutex::new((Vec::new(), Vec::new(), Vec::new(), false)),
             camera_last: Mutex::new(None),
             camera_watchdog_started: AtomicBool::new(false),
+            simulating: AtomicBool::new(false),
         }
     }
 }
@@ -1364,7 +1429,34 @@ impl AutomationRuntime {
 
     /// A headphone sample, or `None` when the headphones disconnect; see [`Engine::set_head_aim`].
     pub fn set_head_aim(&self, app: &AppHandle, aim: Option<HeadAim>) {
+        if self.is_simulating() {
+            return;
+        }
         self.with_engine(app, |engine| engine.set_head_aim(aim));
+    }
+
+    /// Whether the pointer simulator stands in for the watch and headphones.
+    pub fn is_simulating(&self) -> bool {
+        self.simulating.load(Ordering::Relaxed)
+    }
+
+    /// Starts or stops standing in for the watch and headphones. Either way the engine forgets the watch, so nothing
+    /// real and nothing simulated carries over.
+    pub fn set_simulating(&self, app: &AppHandle, on: bool) {
+        self.simulating.store(on, Ordering::Relaxed);
+        self.with_engine(app, |engine| {
+            let mut effects = engine.watch_lost();
+            let aim = engine.set_head_aim(None);
+            effects.pointer.extend(aim.pointer);
+            effects
+        });
+    }
+
+    /// One step of the pointer simulator, which goes past the gate that holds the real devices off.
+    pub fn simulate(&self, app: &AppHandle, step: impl FnOnce(&mut Engine) -> Effects) {
+        if self.is_simulating() {
+            self.with_engine(app, step);
+        }
     }
 
     /// Center was captured on the Headphones page: where the head faces now is the middle of our own pointer's screen.
@@ -1397,6 +1489,9 @@ impl AutomationRuntime {
         dropped: &[String],
         now_ns: u64,
     ) {
+        if self.is_simulating() {
+            return;
+        }
         self.with_engine(app, |engine| {
             engine.set_models(loaded, held, risen, dropped, now_ns)
         });
@@ -1458,14 +1553,23 @@ impl AutomationRuntime {
     }
 
     pub fn watch_lost(&self, app: &AppHandle) {
+        if self.is_simulating() {
+            return;
+        }
         self.with_engine(app, Engine::watch_lost);
     }
 
     pub fn cancel(&self, app: &AppHandle) {
+        if self.is_simulating() {
+            return;
+        }
         self.with_engine(app, Engine::cancel);
     }
 
     pub fn observe_orientation(&self, app: &AppHandle, sample: &WatchOrientationSample) {
+        if self.is_simulating() {
+            return;
+        }
         self.with_engine(app, |engine| {
             engine.observe_orientation(sample.quaternion, sample.timestamp_ns, sample.accelerometer)
         });
@@ -2728,6 +2832,33 @@ mod tests {
         // The headphones going away ends it.
         engine.set_head_aim(None);
         assert!(engine.set_head_aim(Some(aim(200))).pointer.is_empty());
+    }
+
+    #[test]
+    fn a_stand_in_knows_every_model_label_and_the_head_pointer_it_drives() {
+        let mut recipe = model_recipe("snap_fingers", ModelHold::OneShot, Action::Pointer);
+        recipe.stages.push(Stage::Pointer {
+            pixels_per_degree: 10.0,
+            press_label: "pinch_in".into(),
+            hold_label: "pinch_hold".into(),
+            release_label: "pinch_out".into(),
+            lookback_ms: 400,
+            mode: automation::PointerMode::Mouse,
+            source: PointerSource::Head,
+            reverse_across: true,
+            reverse_up: false,
+            head_range: None,
+            own_pointer: true,
+        });
+        let engine = Engine::new(vec![recipe], Tuning::default());
+        assert_eq!(
+            engine.model_labels_used(),
+            set(&["snap_fingers", "pinch_in", "pinch_hold", "pinch_out"])
+        );
+        assert_eq!(
+            engine.head_pointer_setup(),
+            Some((automation::DEFAULT_HEAD_RANGE, true, false))
+        );
     }
 
     #[test]

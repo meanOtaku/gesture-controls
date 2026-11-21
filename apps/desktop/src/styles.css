@@ -727,3 +727,8 @@ number-flow-react {
 /* The app's own pointer, alone in its click-through window: a ringed dot that reads on light and dark screens. */
 .own-pointer-shell { width:100%; height:100%; display:grid; place-items:center; }
 .own-pointer { width:18px; height:18px; border-radius:50%; background:rgba(255,64,64,.85); border:2px solid #fff; box-shadow:0 0 0 1px rgba(0,0,0,.55), 0 0 10px rgba(255,64,64,.6); }
+
+/* The pointer simulator's pad: the main screen, shrunk, with the spot the head looks at. */
+.pointer-simulator-pad { position:relative; width:100%; max-width:480px; aspect-ratio:16 / 10; border:1px solid var(--line); border-radius:8px; background:color-mix(in srgb,var(--ink) 5%,transparent); cursor:crosshair; touch-action:none; }
+.pointer-simulator-pad:focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+.pointer-simulator-spot { position:absolute; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%; background:rgba(255,64,64,.85); border:2px solid #fff; pointer-events:none; }

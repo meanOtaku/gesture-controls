@@ -44,7 +44,7 @@ describe("Settings page layout", () => {
   it("groups the sections by what they affect, in a fixed order", () => {
     render(<Settings settings={settings} onUpdate={() => {}} onReset={() => {}} />);
     const groups = screen.getAllByRole("region").filter((region) => region.id.startsWith("settings-group-"));
-    expect(groups.map((group) => group.id)).toEqual(["settings-group-watch", "settings-group-gestures", "settings-group-headphones", "settings-group-appearance"]);
+    expect(groups.map((group) => group.id)).toEqual(["settings-group-watch", "settings-group-gestures", "settings-group-headphones", "settings-group-appearance", "settings-group-permissions"]);
     const sectionsIn = (group: string) => within(screen.getByRole("region", { name: group })).getAllByRole("region").map((region) => region.getAttribute("aria-label"));
     expect(sectionsIn("Watch")).toEqual(["Watch transport", "Watch orientation", "Watch sensor enable switches"]);
     expect(sectionsIn("Gestures")).toEqual(["Built-in gestures", "Still hand", "Gesture sensitivity"]);
