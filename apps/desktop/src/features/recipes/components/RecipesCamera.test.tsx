@@ -61,4 +61,19 @@ describe("camera gesture steps", () => {
     expect(await screen.findByText("Waiting for camera: Pinch")).toBeInTheDocument();
     expect(screen.getByText(/Camera “Pinch” \(once\)/)).toBeInTheDocument();
   });
+
+  it("offers a held gesture's start and end as gestures used once, named after their labels", async () => {
+    library.listGestureDefinitions.mockResolvedValue([{ id: "gesture-1a2b", name: "Pinch", labelId: "pinch", conditions: [{ measure: "pinch.index", direction: "below", enter: 0.3, exit: 0.5 }] }]);
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: /New recipe/ }));
+    const editor = within(screen.getByRole("region", { name: "Recipe editor" }));
+    fireEvent.change(editor.getByLabelText("Controls"), { target: { value: "playPause" } });
+    await waitFor(() => expect(editor.getByRole("button", { name: /Add a camera gesture/ })).toBeEnabled());
+    fireEvent.click(editor.getByRole("button", { name: /Add a camera gesture/ }));
+    const gesture = editor.getByLabelText("Step 2 camera gesture");
+    expect(within(gesture).getByRole("option", { name: "Pinch starts" })).toBeInTheDocument();
+    fireEvent.change(gesture, { target: { value: "gesture-1a2b__end" } });
+    expect(editor.getByLabelText("Step 2 camera timing")).toHaveValue("oneShot");
+    expect(within(editor.getByLabelText("Step 2 camera timing")).queryByRole("option", { name: "While seen" })).not.toBeInTheDocument();
+  });
 });

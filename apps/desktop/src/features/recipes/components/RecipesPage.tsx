@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader } from "../../../components/ui/card";
 import { Switch } from "../../../components/ui/switch";
 import type { AutomationState, CalibrationState, HeuristicGestures, Recipe } from "../../../shared/protocol/events";
 import { CameraArmSwitch } from "../../gestureLibrary/CameraArmSwitch";
+import { edgeGestures } from "../../gestureLibrary/edges";
 import { listGestureDefinitions } from "../../gestureLibrary/gestureLibraryApi";
 import { pinchVolumeRecipe, snapPointerRecipe, blankRecipe, describeRecipe, offGesturesUsed, type DeviceKind } from "../recipeModel";
 import { ConflictAlerts } from "./ConflictAlerts";
@@ -42,12 +43,14 @@ export function RecipesPage({ automation, calibration, pendingRecipeIds, error, 
   const [held, setHeld] = useState<{ id: string; name: string; start: string; end: string }[]>([]);
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    void listGestureDefinitions().then((all) => setGestures(all.map(({ id, name }) => ({ id, name })))).catch(() => setGestures([]));
+    const labels = invoke<DatasetLabel[]>("list_model_labels").then((all) => (Array.isArray(all) ? all : [])).catch(() => [] as DatasetLabel[]);
+    // Each gesture, then the moments it starts and ends (a pinch's "pinch in" and "pinch out").
+    void Promise.all([listGestureDefinitions(), labels])
+      .then(([all, catalogue]) => setGestures([...all.map(({ id, name }) => ({ id, name })), ...edgeGestures(all, catalogue).map(({ id, name }) => ({ id, name }))]))
+      .catch(() => setGestures([]));
     // Held gestures, for a grab / release step: their start grabs, their end releases.
-    void invoke<DatasetLabel[]>("list_model_labels")
-      .then((labels) => setHeld(gestureGroups(Array.isArray(labels) ? labels : []).filter(isHeld)
-        .map((group) => ({ id: group.gesture.id, name: group.gesture.displayName, start: group.phases.start!.id, end: group.phases.end!.id }))))
-      .catch(() => setHeld([]));
+    void labels.then((catalogue) => setHeld(gestureGroups(catalogue).filter(isHeld)
+      .map((group) => ({ id: group.gesture.id, name: group.gesture.displayName, start: group.phases.start!.id, end: group.phases.end!.id }))));
   }, []);
   const gestureName = (id: string) => gestures.find((gesture) => gesture.id === id)?.name ?? "a removed gesture";
   const locationName = (id: string) => locations.find((location) => location.id === id)?.name ?? "a removed location";

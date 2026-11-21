@@ -1,13 +1,14 @@
 import type { CameraSlot, HandFrame } from "../camera/handTypes";
 import type { GestureDefinition } from "./definition";
 import { CombinedGestureDetector } from "./combinedDetector";
+import { edgeId, edgeGestures } from "./edges";
 
 export interface CameraReport {
   /** Every gesture the camera is running now; empty with the camera off. */
   known: string[];
   /** Those it sees right now. */
   held: string[];
-  /** Those it began to see in this frame. */
+  /** Those it began to see in this frame, and the starts and ends (`edgeId`) that happened in it. */
   risen: string[];
 }
 
@@ -33,7 +34,8 @@ export class CameraGestureReporter {
   setDefinitions(definitions: GestureDefinition[]): void {
     const usable = definitions.filter((definition) => definition.conditions.length > 0);
     this.detector.setDefinitions(usable);
-    this.known = usable.map((definition) => definition.id);
+    // Each gesture's start and end are gestures too, over in a moment: they rise and are never held.
+    this.known = [...usable.map((definition) => definition.id), ...edgeGestures(usable).map((edge) => edge.id)];
     if (this.on) this.flush([], this.currentHeld());
   }
 
@@ -59,7 +61,9 @@ export class CameraGestureReporter {
   onFrame(frame: HandFrame, slot: CameraSlot = "primary"): void {
     if (!this.slotOn[slot]) return;
     const events = this.detector.update(slot, frame.captureMs, frame.hands);
-    const risen = events.filter((event) => event.kind === "onset").map((event) => event.gestureId);
+    const risen = events.flatMap((event) =>
+      event.kind === "onset" ? [event.gestureId, edgeId(event.gestureId, "start")] : [edgeId(event.gestureId, "end")],
+    );
     const held = this.currentHeld();
     const changed = risen.length > 0 || held.join() !== this.lastHeld.join();
     if (changed || this.clock() - this.lastSentMs >= HEARTBEAT_MS) this.flush(risen, held);

@@ -10,7 +10,7 @@ import { Card, CardContent, CardHeader } from "../../../components/ui/card";
 import { LiveBeam } from "../../../components/app/LiveBeam";
 import { CameraQuickControl } from "../../camera/components/CameraQuickControl";
 import { useLabelDetections } from "../../gestures/useLabelDetections";
-import { MissButtons } from "../../misses/MissMarker";
+import { AutoMissSwitch, MissButtons } from "../../misses/MissMarker";
 import {
   HAND_STEADINESS_EVENT,
   LABEL_DETECTIONS_EVENT,
@@ -147,6 +147,7 @@ export function DetectionActivity({ desktopAvailable }: { desktopAvailable: bool
             {detections.detected.size === 0 && <Badge variant="secondary">Nothing detected right now</Badge>}
           </div>
           <MissButtons className="flex flex-wrap gap-2" />
+          <AutoMissSwitch />
         </div>
         <div className="lab-monitor-log">
         {entries.length === 0 ? (

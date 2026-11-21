@@ -10,6 +10,10 @@
 //!
 //! 45 seconds, not 30: the CNN needs 11 s of signal before it scores anything, so a replay of the saved recording covers
 //! about the last half minute.
+//!
+//! A save never repeats what the one before it saved: it starts where the last one ended, so two misses close together
+//! are two recordings that do not overlap. A save may also ask for only part of the 45 seconds ([`MissSpan`]); the
+//! automatic miss recorder asks for the seconds around what went wrong, with enough before it for the CNN.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -134,6 +138,24 @@ pub struct Snapshot {
     pub log: Vec<LogLine>,
     pub motion: StreamSummary,
     pub pulse: StreamSummary,
+    /// Where this snapshot ends, for the next save to start after once this one is saved.
+    pub until: SavedUntil,
+}
+
+/// Which part of the kept 45 seconds to save, as how long before the save it starts and ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissSpan {
+    pub start_ms_ago: u64,
+    pub end_ms_ago: u64,
+}
+
+/// Where a save ended, in each stream's own clock: the next save starts after it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SavedUntil {
+    imu_stamp: u64,
+    ppg_stamp: u64,
+    log_ns: u64,
 }
 
 #[derive(Default)]
@@ -142,6 +164,8 @@ struct Buffer {
     ppg: VecDeque<PpgRow>,
     ppg_clock: ClockMap,
     log: VecDeque<Entry>,
+    /// Where the last save ended; nothing up to it is saved again.
+    saved_until: Option<SavedUntil>,
 }
 
 impl Buffer {
@@ -149,6 +173,15 @@ impl Buffer {
         self.imu.clear();
         self.ppg.clear();
         self.ppg_clock.reset();
+        // A new watch clock: the stamps of the last save mean nothing on it. The log stays on the desktop's clock.
+        if let Some(saved) = &mut self.saved_until {
+            saved.imu_stamp = 0;
+            saved.ppg_stamp = 0;
+        }
+    }
+
+    fn mark_saved(&mut self, until: SavedUntil) {
+        self.saved_until = Some(until);
     }
 
     fn orientation(&mut self, sample: &WatchOrientationSample) {
@@ -313,10 +346,24 @@ impl Buffer {
         }
     }
 
+    #[cfg(test)]
     fn snapshot(
         &self,
         now_ns: u64,
         context: &BTreeMap<String, String>,
+    ) -> Result<Snapshot, String> {
+        self.snapshot_span(now_ns, context, None)
+    }
+
+    /// The buffer from where the last save ended (or `span`'s start, whichever is later) to `span`'s end.
+    ///
+    /// The watch's rows are stamped on its own clock, which runs alongside the desktop's: "so long ago" is measured
+    /// back from each stream's newest row, which arrived a moment ago.
+    fn snapshot_span(
+        &self,
+        now_ns: u64,
+        context: &BTreeMap<String, String>,
+        span: Option<MissSpan>,
     ) -> Result<Snapshot, String> {
         if self.imu.is_empty() || self.ppg.is_empty() {
             let missing = match (self.imu.is_empty(), self.ppg.is_empty()) {
@@ -330,8 +377,35 @@ impl Buffer {
         }
         // The pulse rows of a batch can land a little before the end of the batch before, when the clock estimate
         // improves; a recording's rows are in time order.
+        let (start_ago, end_ago) = span
+            .map(|span| (span.start_ms_ago * NS_PER_MS, span.end_ms_ago * NS_PER_MS))
+            .unwrap_or((KEEP_NS, 0));
+        let saved = self.saved_until.unwrap_or_default();
+        // A row is kept when it is newer than the last save and inside the span, measured back from `newest`.
+        let window = |newest: u64, after: u64| {
+            let from = newest.saturating_sub(start_ago);
+            let to = newest.saturating_sub(end_ago);
+            move |stamp: u64| stamp > after && stamp >= from && stamp <= to
+        };
+        let imu_newest = self.imu.back().map_or(0, |row| row.stamp);
+        let in_imu = window(imu_newest, saved.imu_stamp);
+        let imu: Vec<ImuRow> = self
+            .imu
+            .iter()
+            .copied()
+            .filter(|row| in_imu(row.stamp))
+            .collect();
         let mut ppg: Vec<PpgRow> = self.ppg.iter().copied().collect();
         ppg.sort_by_key(|row| row.stamp);
+        let ppg_newest = ppg.last().map_or(0, |row| row.stamp);
+        let in_ppg = window(ppg_newest, saved.ppg_stamp);
+        ppg.retain(|row| in_ppg(row.stamp));
+        if imu.is_empty() || ppg.is_empty() {
+            return Err(
+                "those seconds were already saved with the last miss, so there is nothing new to save".into(),
+            );
+        }
+        let in_log = window(now_ns, saved.log_ns);
         let comments: String = dataset_files::context_lines(context)
             .iter()
             .map(|line| format!("{line}\n"))
@@ -344,7 +418,7 @@ impl Buffer {
             ));
         }
         let mut imu_csv = format!("{comments}{}\n", dataset_files::imu_header());
-        for row in &self.imu {
+        for row in &imu {
             let [ax, ay, az] = row.accel;
             let [gx, gy, gz] = row.gyro;
             let [qw, qx, qy, qz] = row.quat;
@@ -356,7 +430,9 @@ impl Buffer {
         let log = self
             .log
             .iter()
-            .filter(|entry| now_ns.saturating_sub(entry.desktop_ns) <= KEEP_NS)
+            .filter(|entry| {
+                now_ns.saturating_sub(entry.desktop_ns) <= KEEP_NS && in_log(entry.desktop_ns)
+            })
             .map(|entry| LogLine {
                 ms_before_mark: now_ns.saturating_sub(entry.desktop_ns) / NS_PER_MS,
                 kind: entry.kind.to_string(),
@@ -369,8 +445,13 @@ impl Buffer {
             ppg_csv,
             imu_csv,
             log,
-            motion: stream_summary(self.imu.iter().map(|row| row.stamp)),
+            motion: stream_summary(imu.iter().map(|row| row.stamp)),
             pulse: stream_summary(ppg.iter().map(|row| row.stamp)),
+            until: SavedUntil {
+                imu_stamp: imu.last().map_or(0, |row| row.stamp),
+                ppg_stamp: ppg.last().map_or(0, |row| row.stamp),
+                log_ns: now_ns.saturating_sub(end_ago),
+            },
         })
     }
 }
@@ -562,12 +643,23 @@ impl MissRecorder {
         }
     }
 
-    fn snapshot(&self, context: &BTreeMap<String, String>) -> Result<Snapshot, String> {
+    fn snapshot(
+        &self,
+        context: &BTreeMap<String, String>,
+        span: Option<MissSpan>,
+    ) -> Result<Snapshot, String> {
         let now = self.now_ns();
         self.buffer
             .lock()
             .map_err(|_| "the miss recorder's buffer is unusable".to_string())?
-            .snapshot(now, context)
+            .snapshot_span(now, context, span)
+    }
+
+    /// The snapshot was saved: the next save starts after it.
+    fn mark_saved(&self, until: SavedUntil) {
+        if let Ok(mut buffer) = self.buffer.lock() {
+            buffer.mark_saved(until);
+        }
     }
 }
 
@@ -645,11 +737,17 @@ fn write_folder(folder: &Path, snapshot: &Snapshot, log_json: &[u8]) -> Result<(
     Ok(())
 }
 
-/// Saves the last 45 seconds as a recording in Datasets (group "Misses") with its `live_log.json`, and says what the
-/// models did in them. `kind` is `missed`, `falseActivation` or `unspecified`.
+/// Saves the last 45 seconds (or `span` of them), less what the last miss already saved, as a recording in Datasets
+/// (group "Misses") with its `live_log.json`, and says what the models did in them. `kind` is `missed`,
+/// `falseActivation` or `unspecified`.
 #[tauri::command]
-pub fn mark_miss(kind: String, note: Option<String>, app: AppHandle) -> Result<MissSaved, String> {
-    save(&app, kind, note)
+pub fn mark_miss(
+    kind: String,
+    note: Option<String>,
+    span: Option<MissSpan>,
+    app: AppHandle,
+) -> Result<MissSaved, String> {
+    save(&app, kind, note, span)
 }
 
 /// The key that marks a miss from any app: Ctrl+Alt+M (Control-Option-M on a Mac). What was wrong is not said, so the
@@ -668,7 +766,7 @@ pub fn register_shortcut(app: &AppHandle) {
             // Saving reads and writes files, so it is kept off the thread the key arrives on.
             let app = app.clone();
             std::thread::spawn(move || {
-                if let Err(error) = save(&app, "unspecified".into(), None) {
+                if let Err(error) = save(&app, "unspecified".into(), None, None) {
                     warn!(%error, "the miss marked by the key was not saved");
                     let _ = app.emit(MISS_FAILED_EVENT, error);
                 }
@@ -684,7 +782,12 @@ pub fn register_shortcut(app: &AppHandle) {
     }
 }
 
-fn save(app: &AppHandle, kind: String, note: Option<String>) -> Result<MissSaved, String> {
+fn save(
+    app: &AppHandle,
+    kind: String,
+    note: Option<String>,
+    span: Option<MissSpan>,
+) -> Result<MissSaved, String> {
     let recorder = app.state::<MissRecorder>();
     let host = app.state::<LabelRuntimeHost>();
     let model_lab = app.state::<ModelLabRuntime>();
@@ -696,7 +799,7 @@ fn save(app: &AppHandle, kind: String, note: Option<String>) -> Result<MissSaved
         ("capture".to_string(), "miss recorder".to_string()),
         ("miss".to_string(), what.to_string()),
     ]);
-    let snapshot = recorder.snapshot(&context)?;
+    let snapshot = recorder.snapshot(&context, span)?;
     let models: Vec<ActiveModel> = host
         .list_models(LabelRuntimeHost::model_lab_dir(app).ok().as_deref())
         .into_iter()
@@ -734,6 +837,7 @@ fn save(app: &AppHandle, kind: String, note: Option<String>) -> Result<MissSaved
             folder.display()
         )
     })?;
+    recorder.mark_saved(snapshot.until);
     let stored = model_lab::dataset_csv_path(&model_lab::datasets_dir(app)?, &dataset.id);
     if let Err(error) = fs::write(stored.join(LOG_FILE), &log_json) {
         warn!(%error, "could not keep the live log with the miss's recording");
@@ -912,6 +1016,69 @@ mod tests {
             (gaps.imu.rate_hz - 100.0).abs() < 1.0 && (gaps.ppg.rate_hz - 25.0).abs() < 1.0,
             "{gaps:?}"
         );
+    }
+
+    #[test]
+    fn a_span_saves_only_those_seconds() {
+        let buffer = filled(45);
+        let span = MissSpan {
+            start_ms_ago: 15_000,
+            end_ms_ago: 3_000,
+        };
+        let snapshot = buffer
+            .snapshot_span(45_000 * MS, &BTreeMap::new(), Some(span))
+            .unwrap();
+        assert!(
+            (11.9..=12.0).contains(&snapshot.motion.seconds),
+            "{:?}",
+            snapshot.motion
+        );
+        assert!(
+            (11.6..=12.0).contains(&snapshot.pulse.seconds),
+            "{:?}",
+            snapshot.pulse
+        );
+    }
+
+    #[test]
+    fn a_save_starts_where_the_last_one_ended() {
+        let mut buffer = filled(30);
+        let first = buffer.snapshot(30_000 * MS, &BTreeMap::new()).unwrap();
+        buffer.mark_saved(first.until);
+        // Nothing new yet: nothing to save.
+        assert!(
+            buffer
+                .snapshot(30_000 * MS, &BTreeMap::new())
+                .unwrap_err()
+                .contains("already saved")
+        );
+        // Five more seconds: the next save holds only them, though it asks for all 45.
+        for at in (30_000..35_000).step_by(10) {
+            buffer.orientation(&motion(1_000 + at));
+        }
+        for batch in 30_000 / 160 + 1..35_000 / 160 {
+            let newest_watch = 1_000 + batch * 160 + 120;
+            buffer.pulse(&pulse(batch, 5_001_000 + batch * 160, newest_watch + 20));
+        }
+        buffer.push(32_000 * MS, "recipe", None, None, Some("armed".into()));
+        let second = buffer.snapshot(35_000 * MS, &BTreeMap::new()).unwrap();
+        assert!(
+            (4.9..=5.0).contains(&second.motion.seconds),
+            "{:?}",
+            second.motion
+        );
+        assert!(second.pulse.seconds <= 5.0, "{:?}", second.pulse);
+        let first_imu = |csv: &str| -> u64 {
+            csv.lines()
+                .find(|l| l.starts_with(char::is_numeric))
+                .and_then(|l| l.split(',').next())
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert!(first_imu(&second.imu_csv) > first.until.imu_stamp);
+        assert!(first_imu(&second.ppg_csv) > first.until.ppg_stamp);
+        assert_eq!(second.log.len(), 1);
     }
 
     #[test]

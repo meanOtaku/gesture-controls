@@ -4,6 +4,8 @@ import { CameraGestureReporter, HEARTBEAT_MS, type CameraReport } from "./camera
 import { makeHand } from "./testHands";
 
 const pinch: GestureDefinition = { ...blankDefinition(), id: "gesture-1", name: "Pinch", labelId: "pinch", conditions: [{ measure: "pinch.index", direction: "below", enter: 0.3, exit: 0.5 }], minHoldMs: 100, releaseGraceMs: 100 };
+/** The gesture, with its start and end as gestures of their own. */
+const KNOWN = ["gesture-1", "gesture-1__start", "gesture-1__end"];
 const noRule: GestureDefinition = { ...blankDefinition(), id: "gesture-2", name: "Empty" };
 
 function setup() {
@@ -26,7 +28,7 @@ describe("CameraGestureReporter", () => {
     expect(sent).toEqual([]);
     reporter.setCameraOn(true);
     feed(1.2);
-    expect(sent[0]).toEqual({ known: ["gesture-1"], held: [], risen: [] });
+    expect(sent[0]).toEqual({ known: KNOWN, held: [], risen: [] });
   });
 
   it("reports a gesture rising once, keeps it held, and reports it let go", () => {
@@ -36,9 +38,13 @@ describe("CameraGestureReporter", () => {
     for (let i = 0; i < 8; i++) feed(0.1);
     const risen = sent.filter((r) => r.risen.length > 0);
     expect(risen).toHaveLength(1);
-    expect(risen[0]).toMatchObject({ held: ["gesture-1"], risen: ["gesture-1"] });
+    expect(risen[0]).toMatchObject({ held: ["gesture-1"], risen: ["gesture-1", "gesture-1__start"] });
     for (let i = 0; i < 8; i++) feed(1.2);
     expect(sent[sent.length - 1].held).toEqual([]);
+    // Letting go is the gesture's end, over in a moment: it rises and is never held.
+    const ended = sent.filter((r) => r.risen.includes("gesture-1__end"));
+    expect(ended).toHaveLength(1);
+    expect(ended[0].held).toEqual([]);
   });
 
   it("sends a heartbeat even when nothing changes, and not on every frame", () => {
@@ -68,7 +74,7 @@ describe("CameraGestureReporter", () => {
     const { reporter, sent } = setup();
     reporter.setCameraOn(true);
     reporter.setDefinitions([pinch]);
-    expect(sent[sent.length - 1]).toEqual({ known: ["gesture-1"], held: [], risen: [] });
+    expect(sent[sent.length - 1]).toEqual({ known: KNOWN, held: [], risen: [] });
   });
 
   it("with a second camera, reports a gesture held while either camera sees it, and goes quiet only when both cameras are off", () => {
@@ -82,7 +88,7 @@ describe("CameraGestureReporter", () => {
     expect(sent.some((r) => r.risen.includes("gesture-1"))).toBe(true);
     expect(sent[sent.length - 1].held).toEqual(["gesture-1"]);
     reporter.setCameraOn(false, "primary"); // one camera stopping does not silence the other
-    expect(sent[sent.length - 1].known).toEqual(["gesture-1"]);
+    expect(sent[sent.length - 1].known).toEqual(KNOWN);
     reporter.setCameraOn(false, "secondary");
     expect(sent[sent.length - 1]).toEqual({ known: [], held: [], risen: [] });
   });

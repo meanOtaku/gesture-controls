@@ -40,7 +40,16 @@ export interface MissSaved {
   };
 }
 
-/** Saves the last 45 seconds of the watch's signals, and what the models made of them, as a recording. */
-export function markMiss(kind: MissKind, note?: string): Promise<MissSaved> {
-  return invoke<MissSaved>("mark_miss", { kind, note: note ?? null });
+/** Which part of the last 45 seconds to save: how long ago it starts and ends. */
+export interface MissSpan {
+  startMsAgo: number;
+  endMsAgo: number;
+}
+
+/**
+ * Saves the last 45 seconds of the watch's signals (or `span` of them), and what the models made of them, as a
+ * recording. What the last miss already saved is never saved again, so misses close together do not overlap.
+ */
+export function markMiss(kind: MissKind, note?: string, span?: MissSpan): Promise<MissSaved> {
+  return invoke<MissSaved>("mark_miss", { kind, note: note ?? null, span: span ?? null });
 }

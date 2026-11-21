@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { HelpTooltip } from "../../components/app/HelpTooltip";
 import { Button } from "../../components/ui/button";
 import { getCameraController } from "../camera/cameraService";
+import { Switch } from "../../components/ui/switch";
+import { autoMissEnabled, setAutoMissEnabled, startAutoMiss, subscribeAutoMiss } from "./autoMissService";
 import { markMiss, MISS_FAILED_EVENT, MISS_SAVED_EVENT, type MissKind, type MissSaved } from "./missApi";
 import { attachMissCamera, followCamera, MissCameraBuffer } from "./missCamera";
 
@@ -93,6 +95,37 @@ export function useMissFollowUp(): void {
     follow<string>(MISS_FAILED_EVENT, (why) => toast.error("The miss was not saved", { description: why }));
     return () => { disposed = true; stops.forEach((stop) => stop()); };
   }, [desktop]);
+
+  // Saving misses by itself, while switched on: the camera judges, and only what it disagrees with is saved.
+  const [auto, setAuto] = useState(autoMissEnabled);
+  useEffect(() => subscribeAutoMiss(setAuto), []);
+  useEffect(() => {
+    if (!desktop || !auto) return;
+    return startAutoMiss({
+      cameras: { primary: getCameraController(), secondary: getCameraController("secondary") },
+      save: ({ kind, note, span }) => markMiss(kind, note, span),
+    });
+  }, [desktop, auto]);
+}
+
+/** The switch for saving misses by themselves, with the camera as the judge. */
+export function AutoMissSwitch() {
+  const [on, setOn] = useState(autoMissEnabled);
+  useEffect(() => subscribeAutoMiss(setOn), []);
+  if (!inDesktop()) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <label className="flex items-center gap-2 text-sm">
+        <Switch checked={on} onCheckedChange={setAutoMissEnabled} />
+        <span>Save misses by themselves</span>
+      </label>
+      <p className="hint">
+        With the camera on, each time it sees a gesture a loaded model missed (a pinch in, say), or a model fires while the
+        camera sees a hand doing nothing of the kind, the last 45 seconds are saved as a miss. Gestures that went right
+        store nothing. It judges the labels of your Gesture library gestures, and their in and out moments.
+      </p>
+    </div>
+  );
 }
 
 /** The two buttons that mark a miss. A saved miss is announced by its event, so the key and the buttons say it the same way. */

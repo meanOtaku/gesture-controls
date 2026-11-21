@@ -10,6 +10,7 @@ import { Switch } from "../../../components/ui/switch";
 import type { NumberSpec } from "../../../shared/forms/numberField";
 import { useNumberDrafts } from "../../../shared/forms/useNumberDrafts";
 import { formatNumber } from "../../../shared/forms/numberField";
+import { parseEdgeId } from "../../gestureLibrary/edges";
 import { HeadRangeCalibration } from "./HeadRangeCalibration";
 import { WristRangeCalibration } from "./WristRangeCalibration";
 import type { CalibrationLocation, ModelHold, PointerMode, PointerSource, Recipe, RecipeAction, ScreenAnchor } from "../../../shared/protocol/events";
@@ -288,7 +289,8 @@ export function RecipeEditor({ recipe, locations, modelLabels = [], cameraGestur
                       className={NATIVE_SELECT}
                       aria-label={`${label} camera gesture`}
                       value={step.gesture}
-                      onChange={(event) => setStep(index, { ...step, gesture: event.target.value })}
+                      // A gesture's start or end is over in a moment, so it can only count once.
+                      onChange={(event) => setStep(index, { ...step, gesture: event.target.value, hold: parseEdgeId(event.target.value) ? "oneShot" : step.hold })}
                     >
                       {!cameraGestures.some((gesture) => gesture.id === step.gesture) && <option value={step.gesture}>{step.gesture === "" ? "Choose a gesture…" : "(removed gesture)"}</option>}
                       {cameraGestures.map((gesture) => <option key={gesture.id} value={gesture.id}>{gesture.name}</option>)}
@@ -299,8 +301,8 @@ export function RecipeEditor({ recipe, locations, modelLabels = [], cameraGestur
                       value={step.hold}
                       onChange={(event) => setStep(index, { ...step, hold: event.target.value as ModelHold })}
                     >
-                      <option value="held">While seen</option>
-                      {(trigger || step.hold === "oneShot") && <option value="oneShot">Once, when seen</option>}
+                      {!parseEdgeId(step.gesture) && <option value="held">While seen</option>}
+                      {(trigger || step.hold === "oneShot" || parseEdgeId(step.gesture)) && <option value="oneShot">Once, when seen</option>}
                     </select>
                   </>
                 ) : step.kind === "modelPair" ? (
