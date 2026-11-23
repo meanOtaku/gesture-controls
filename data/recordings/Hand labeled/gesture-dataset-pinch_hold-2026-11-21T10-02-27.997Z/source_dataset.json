@@ -1,0 +1,15 @@
+{
+  "formatVersion": 1,
+  "ppgRows": 1021,
+  "imuRows": 4370,
+  "labels": [
+    "pinch_hold",
+    "pinch_in",
+    "pinch_out",
+    "snap_fingers"
+  ],
+  "context": {
+    "capture": "miss recorder",
+    "miss": "did not fire"
+  }
+}

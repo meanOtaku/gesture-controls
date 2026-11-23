@@ -1,0 +1,22 @@
+[
+  {
+    "startMs": 27721.032276,
+    "endMs": 28743.493213,
+    "label": "snap_fingers"
+  },
+  {
+    "startMs": 29374.840869,
+    "endMs": 30226.983203,
+    "label": "snap_fingers"
+  },
+  {
+    "startMs": 31850.091114,
+    "endMs": 32581.383838,
+    "label": "snap_fingers"
+  },
+  {
+    "startMs": 33536.765595,
+    "endMs": 34043.969287,
+    "label": "snap_fingers"
+  }
+]

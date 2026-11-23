@@ -1,0 +1,12 @@
+{
+  "formatVersion": 1,
+  "ppgRows": 517,
+  "imuRows": 3020,
+  "labels": [
+    "snap_fingers"
+  ],
+  "context": {
+    "capture": "miss recorder",
+    "miss": "did not fire"
+  }
+}
