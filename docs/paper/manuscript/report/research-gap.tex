@@ -1,0 +1,27 @@
+% Report-only chapter: the gap and the problem, drawn from Related Work and the Introduction.
+\chapter{Research Gap and Problem Formulation}\label{ch:research-gap}
+
+\section{Research gap}
+
+The studies in Chapter~\ref{related-work-and-evaluation-context} show that wrist sensors can recognise finger gestures and that looking and acting can be separated. Table~\ref{tab:gaps} lists what they leave open for this project, how the report responds, and how far that response goes.
+
+\begin{table}[H]
+\centering
+\caption{Gaps in the reviewed work and how this report responds.}\label{tab:gaps}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}XI>{\raggedright\arraybackslash}XI>{\raggedright\arraybackslash}XE}
+\toprule
+\headrow \textbf{Gap} & \textbf{Response} & \textbf{Status} \\
+\midrule
+The closest interaction, $\mu$DPad, uses a purpose-built wrist prototype \cite{hauptmann2026mudpad}. & Use the built-in sensors of a consumer watch and headphones. & Implemented; the interaction itself is not claimed as new. \\ \gridrow
+Reported endpoints differ, and accuracy on gesture windows does not show how often a detector fires during ordinary activity. & Score whole recordings: catches, misses, latency and false activations per hour. & Reported on development recordings from one participant. \\ \gridrow
+Looking alone must not trigger a command, the ``Midas touch'' problem \cite{jacob1990wysiwyg}. & Require a pinch on a head-selected target, with separate release and cancellation paths. & Implemented; no user study yet. \\ \gridrow
+A gain from PPG in one architecture may not carry over to another \cite{openwatch}. & Plan a matched comparison of IMU-only, PPG-only and fused inputs. & Not yet run; set out as future scope. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Problem statement}
+
+Given a continuous stream of head orientation, watch PPG and inertial samples, the system must decide, using only past samples, when a pinch starts and ends, and turn those events into bounded volume changes on the target the user is facing. It must do so without knowing in advance when a gesture will occur, and a missed or false event must not leave the volume under uncontrolled change.
+
+The three research questions stated in Chapter~\ref{introduction} follow from this problem. RQ1 is addressed by the design in Chapters~\ref{system-design} and~\ref{ch:implementation}, RQ2 by the audit and results in Chapters~\ref{reference-annotations-and-source-audit} and~\ref{results}, and RQ3 by the discussion and limitations in Chapters~\ref{discussion} and~\ref{ch:limitations-future}.

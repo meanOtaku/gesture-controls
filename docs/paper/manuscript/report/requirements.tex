@@ -35,15 +35,15 @@ This chapter sets out what the system has to do, the constraints it has to respe
 
 \section{Hardware}
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \caption{Hardware used in the prototype.}\label{tab:hardware}
-\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}p{0.28\linewidth}I>{\raggedright\arraybackslash}XE}
 \toprule
-\textbf{Device} & \textbf{Role and sensors} \\
+\headrow \textbf{Device} & \textbf{Role and sensors} \\
 \midrule
-Samsung Galaxy Watch4 & Raw green, red and infrared PPG through the Samsung Health Sensor SDK; accelerometer, gyroscope and rotation vector through Android's sensor API. Wear OS 3 or later. The public motion sensors run at up to 100\,Hz. \\
-Sony WH-1000XM5 headphones & Head orientation from the headphones' built-in motion sensors, read through the open-source sony-head-tracker interface. \\
+Samsung Galaxy Watch4 & Raw green, red and infrared PPG through the Samsung Health Sensor SDK; accelerometer, gyroscope and rotation vector through Android's sensor API. Wear OS 3 or later. The public motion sensors run at up to 100\,Hz. \\ \gridrow
+Sony WH-1000XM5 headphones & Head orientation from the headphones' built-in motion sensors, read through the open-source sony-head-tracker interface. \\ \gridrow
 Apple MacBook Air (M3, 16\,GB RAM, macOS 26) & Runs the desktop application: transport, inference, interaction policy and volume control. Its built-in camera captures reference hand landmarks during recording. \\
 \bottomrule
 \end{tabularx}
@@ -53,17 +53,17 @@ Both wearables act only as sensors. Nothing is trained or inferred on the watch 
 
 \section{Software Stack}
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \caption{Main software components and the technologies they use.}\label{tab:stack}
-\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}p{0.28\linewidth}I>{\raggedright\arraybackslash}XE}
 \toprule
-\textbf{Component} & \textbf{Technology} \\
+\headrow \textbf{Component} & \textbf{Technology} \\
 \midrule
-Desktop application & Tauri 2 with a Rust backend and a React/TypeScript front end built with Vite \\
-Rust crates & Head tracking, watch transport (btleplug for Bluetooth, Axum for the WebSocket server), feature extraction and inference, interaction engine, native volume control \\
-Watch application & Kotlin on Wear OS, built with Gradle; OkHttp for the WebSocket transport \\
-Model training & Python 3.11 with scikit-learn (ExtraTrees) and PyTorch (CNN), run through \texttt{uv} \\
+Desktop application & Tauri 2 with a Rust backend and a React/TypeScript front end built with Vite \\ \gridrow
+Rust crates & Head tracking, watch transport (btleplug for Bluetooth, Axum for the WebSocket server), feature extraction and inference, interaction engine, native volume control \\ \gridrow
+Watch application & Kotlin on Wear OS, built with Gradle; OkHttp for the WebSocket transport \\ \gridrow
+Model training & Python 3.11 with scikit-learn (ExtraTrees) and PyTorch (CNN), run through \texttt{uv} \\ \gridrow
 Camera landmarks & MediaPipe Hand Landmarker running inside the application's web view \\
 \bottomrule
 \end{tabularx}

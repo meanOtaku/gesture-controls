@@ -69,14 +69,14 @@ Fourteen exports contain manual labels on PPG samples. Across all 37 exports, 4,
 \begin{table}[t]
 \centering\small
 \caption[Hand-labelled folder audit]{Hand-labelled folder audit. Counts refer to exported files or exact stream pairs, not independent sessions.}\label{tab-audit}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xr>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}XIrI>{\raggedright\arraybackslash}XE}
 \toprule
-\textbf{Quantity} & \textbf{Count} & \textbf{Note} \\
+\headrow \textbf{Quantity} & \textbf{Count} & \textbf{Note} \\
 \midrule
-Exported directories & 37 & Includes duplicates \\
-Distinct stream pairs & 28 & Exact matches only \\
-Duplicate pairs & 9 & Must share a split \\
-Exports with PPG overrides & 14 & Review coverage unknown \\
+Exported directories & 37 & Includes duplicates \\ \gridrow
+Distinct stream pairs & 28 & Exact matches only \\ \gridrow
+Duplicate pairs & 9 & Must share a split \\ \gridrow
+Exports with PPG overrides & 14 & Review coverage unknown \\ \gridrow
 PPG samples relabelled & 4,931 & Samples, not events \\
 \bottomrule
 \end{tabularx}

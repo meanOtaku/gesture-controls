@@ -1,0 +1,69 @@
+% Report-only look, following the department's report layout: Times, blue chapter headings that
+% run on within a page, a running title, gridded tables and numbering that is not by chapter.
+\usepackage{mathptmx}
+\usepackage[a4paper,top=2.0cm,bottom=1.8cm,left=2.3cm,right=2.1cm,headheight=14pt,headsep=12pt,
+  includehead=false,footskip=0.9cm]{geometry}
+\usepackage{setspace}
+\setstretch{1.43}% Word's "1.5 lines" for 12 pt Times
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{8pt plus 1pt}
+\usepackage{etoolbox}
+\usepackage{fancyhdr}
+\usepackage{colortbl}
+\usepackage{float}
+\usepackage[font={small,it},labelfont=it,labelsep=period,justification=centering]{caption}
+\definecolor{headblue}{RGB}{46,116,181}
+\definecolor{tablehead}{RGB}{217,226,243}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[C]{\footnotesize\itshape\reportTitle}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\fancypagestyle{plain}{}
+
+\counterwithout{figure}{chapter}
+\counterwithout{table}{chapter}
+\counterwithout{equation}{chapter}
+\setcounter{tocdepth}{0}
+
+\makeatletter
+\newcommand{\chapterheading}[1]{{\parindent\z@\raggedright\parskip\z@
+  \addvspace{12pt}\fontsize{14}{20}\selectfont\bfseries\color{headblue}#1\par\nobreak\vskip 6pt}}
+\renewcommand\chapter{\par\needspaceforheading\suppressfloats[t]\secdef\@chapter\@schapter}
+% Keep a heading with at least a few lines of text.
+\newcommand{\needspaceforheading}{\penalty-100\begingroup\dimen@=7\baselineskip
+  \dimen@ii=\pagegoal\advance\dimen@ii-\pagetotal
+  \ifdim\dimen@>\dimen@ii\ifdim\dimen@ii>\z@\break\fi\fi\endgroup}
+\def\@chapter[#1]#2{\refstepcounter{chapter}%
+  \addcontentsline{toc}{chapter}{\@chapapp\space\thechapter: #1}%
+  \chapterheading{\MakeUppercase{\@chapapp}\ \thechapter: \MakeUppercase{#2}}\@afterheading}
+\def\@schapter#1{\chapterheading{\MakeUppercase{#1}}\@afterheading}
+\renewcommand\section{\@startsection{section}{1}{\z@}{-10pt}{4pt}{\normalsize\bfseries\color{headblue}\raggedright}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}{-8pt}{3pt}{\normalsize\bfseries\color{headblue}\raggedright}}
+\renewcommand\paragraph{\@startsection{paragraph}{4}{\z@}{4pt}{-0.6em}{\normalsize\bfseries}}
+\let\report@list\@listi
+\def\@listi{\report@list\itemsep 2pt\parsep 2pt\topsep 2pt\partopsep\z@}
+\let\@listI\@listi\@listi
+\renewcommand*\l@chapter[2]{\@dottedtocline{0}{0em}{0em}{#1}{#2}}
+\renewcommand*\l@figure[2]{{\def\numberline##1{\hb@xt@\@tempdima{Figure ##1.\hfil}}\@dottedtocline{0}{0em}{5em}{#1}{#2}}}
+\renewcommand*\l@table[2]{{\def\numberline##1{\hb@xt@\@tempdima{Table ##1.\hfil}}\@dottedtocline{0}{0em}{5em}{#1}{#2}}}
+\renewcommand\@dotsep{1}
+\renewcommand\tableofcontents{\chapter*{Table of Contents}\@starttoc{toc}}
+\renewcommand\listoffigures{\chapter*{List of Figures}\addcontentsline{toc}{chapter}{List of Figures}{\parskip 4pt\setstretch{1.15}\@starttoc{lof}}}
+\renewcommand\listoftables{\chapter*{List of Tables}\addcontentsline{toc}{chapter}{List of Tables}{\parskip 4pt\setstretch{1.15}\@starttoc{lot}}}
+\makeatother
+
+% Gridded tables: the shared table sources use E (outer edge), I (inner edge), \headrow and \gridrow.
+\newcolumntype{E}{|}
+\newcolumntype{I}{|}
+\renewcommand{\headrow}{\rowcolor{tablehead}}
+\renewcommand{\gridrow}{\hline}
+\renewcommand{\tablespan}{\dimexpr\linewidth-2\tabcolsep-2\arrayrulewidth\relax}
+\renewcommand{\toprule}{\hline}
+\renewcommand{\midrule}{\hline}
+\renewcommand{\bottomrule}{\hline}
+\renewcommand{\arraystretch}{1.25}
+\AtBeginEnvironment{tabularx}{\footnotesize}
+\AtBeginEnvironment{table}{\setstretch{1}}
+\def\UrlFont{\ttfamily\upshape}% slanted typewriter file names look letter-spaced in italic captions

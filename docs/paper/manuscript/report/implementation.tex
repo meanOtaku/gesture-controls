@@ -9,16 +9,16 @@ This chapter describes how the system is built: the components and how they comm
 
 The system has four deployable parts (Table~\ref{tab:components}). The watch and the headphones only supply sensor data; training, inference, interaction decisions and every action take place on the desktop.
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \caption{Deployable components.}\label{tab:components}
-\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}XI>{\raggedright\arraybackslash}XI>{\raggedright\arraybackslash}XE}
 \toprule
-\textbf{Component} & \textbf{Runs on} & \textbf{Ships as} \\
+\headrow \textbf{Component} & \textbf{Runs on} & \textbf{Ships as} \\
 \midrule
-Desktop application & macOS, Windows, Linux (development) & A Tauri bundle per operating system \\
-Galaxy Watch application & Wear OS 3 or later & An APK installed over \texttt{adb} \\
-Sony head-tracker provider & The same computer as the desktop application & Linked into the desktop binary on macOS and Windows; a separate process on Linux \\
+Desktop application & macOS, Windows, Linux (development) & A Tauri bundle per operating system \\ \gridrow
+Galaxy Watch application & Wear OS 3 or later & An APK installed over \texttt{adb} \\ \gridrow
+Sony head-tracker provider & The same computer as the desktop application & Linked into the desktop binary on macOS and Windows; a separate process on Linux \\ \gridrow
 Per-label trainer & A developer checkout & Not shipped; the desktop runs it through \texttt{uv} \\
 \bottomrule
 \end{tabularx}
@@ -48,7 +48,7 @@ The watch reaches the desktop over one of two transports, chosen on the watch an
 
 Figure~\ref{fig:sensor-timing} shows the timing of the data that actually reached the desktop, measured from the watch timestamps in the 28 distinct recordings used to train and evaluate the hand-labelled model. Inertial samples arrive at a steady 100\,Hz: the median interval is 10.0\,ms and 99\% of intervals are within 10.1\,ms. PPG samples average 25\,Hz (median 40.0\,ms), but their individual intervals spread widely, up to 97\,ms. PPG reaches the app in batches from the Samsung sensor service, flushed up to ten times a second, and the timestamps within those batches are uneven. The model's fixed 20\,ms grid with zero-order hold absorbs this jitter, and no interval in either stream came near the 250\,ms gap that marks an input as unavailable.
 
-\begin{figure}[htbp]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{figures/sensor-timing.pdf}
 \caption[Sample timing of the watch streams]{Intervals between consecutive samples, from watch timestamps in the 28 distinct recordings of the hand-labelled model. Dashed lines mark the nominal 10\,ms (IMU) and 40\,ms (PPG) periods. Log scale.}\label{fig:sensor-timing}
@@ -98,7 +98,7 @@ The same feature code exists twice, in Python for training and in Rust for live 
 
 \paragraph{Wrist mapper and volume writer.} At the start of a grab the mapper records the current wrist roll. Changes smaller than a 3° dead zone are ignored; beyond it, every 3° of roll moves the volume by one point, limited to 30 points a second and clamped to the valid range. A reading that implies rotation faster than 360°/s is treated as noise and ignored. Volume writes go to native back ends: Core Audio on Windows, the system volume on macOS, and \texttt{wpctl} or \texttt{pactl} on Linux. Each queued write is tagged with the grab it belongs to, so writes left over from a finished grab are discarded. Figure~\ref{fig:wrist-mapping} shows the mapping and the effect of the rate limit on a fast turn.
 
-\begin{figure}[htbp]
+\begin{figure}[!htbp]
 \centering
 \includegraphics[width=\linewidth]{figures/wrist-mapping.pdf}
 \caption[Wrist-roll to volume mapping]{Wrist-roll mapping with the default settings. Left: volume change against roll relative to the grab angle, with the $\pm3^\circ$ dead zone. Right: a simulated 60° turn made in 0.4\,s from volume 50, sampled at 50\,Hz; the 30 points/s limit stretches the change to about 0.65\,s. Computed from the interaction engine's default configuration.}\label{fig:wrist-mapping}

@@ -21,15 +21,15 @@ The manifest records a window ROC AUC of 0.981993, balanced accuracy of 0.881720
 \begin{table}[t]
 \centering\small
 \caption[Stored manifest fields of the pinch-in model]{Stored manifest fields for the pinch-in model. The event values were reproduced by replay. These are development results, not a prospective test.}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xr>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}XIrI>{\raggedright\arraybackslash}XE}
 \toprule
-\textbf{Field} & \textbf{Value} & \textbf{Status} \\
+\headrow \textbf{Field} & \textbf{Value} & \textbf{Status} \\
 \midrule
-Training IDs & 20 & All resolved \\
-Evaluation IDs & 8 & All resolved \\
-Event recall & 82.46\% (47/57) & Reproduced \\
-False activations & 0 in 0.48 h & Reproduced \\
-Window ROC AUC & 0.981993 & Window-level \\
+Training IDs & 20 & All resolved \\ \gridrow
+Evaluation IDs & 8 & All resolved \\ \gridrow
+Event recall & 82.46\% (47/57) & Reproduced \\ \gridrow
+False activations & 0 in 0.48 h & Reproduced \\ \gridrow
+Window ROC AUC & 0.981993 & Window-level \\ \gridrow
 Window F1 & 0.865854 & Window-level \\
 \bottomrule
 \end{tabularx}
@@ -45,16 +45,16 @@ The model was saved without its event log, so we recovered it by replaying the s
 \begin{table}[t]
 \centering\small
 \caption[Replayed event outcomes of the pinch-in model]{Replayed event outcomes of the hand-labelled pinch-in model on its eight evaluation recordings.}\label{tab-replay}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.31\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{0.22\linewidth}@{}}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}p{0.31\linewidth}I>{\raggedright\arraybackslash}XI>{\raggedright\arraybackslash}p{0.22\linewidth}E}
 \toprule
-\textbf{Outcome} & \textbf{Value} & \textbf{Basis} \\
+\headrow \textbf{Outcome} & \textbf{Value} & \textbf{Basis} \\
 \midrule
-Caught / eligible starts & 47 / 57 (82.5\%) & Matches manifest \\
-By day (3, 4, 6 Nov) & 17/18, 17/21, 13/18 & Replay \\
-Missed & 10 (4 outside match window, 6 undetected) & Replay \\
-Repeats; false activations & 0; 0 & Matches manifest \\
-Eligible no-gesture time & 1,735.4 s (0.48 h) & Replay, no gaps \\
-95\% upper false-activation rate & 6.2 per hour & Poisson, zero events \\
+Caught / eligible starts & 47 / 57 (82.5\%) & Matches manifest \\ \gridrow
+By day (3, 4, 6 Nov) & 17/18, 17/21, 13/18 & Replay \\ \gridrow
+Missed & 10 (4 outside match window, 6 undetected) & Replay \\ \gridrow
+Repeats; false activations & 0; 0 & Matches manifest \\ \gridrow
+Eligible no-gesture time & 1,735.4 s (0.48 h) & Replay, no gaps \\ \gridrow
+95\% upper false-activation rate & 6.2 per hour & Poisson, zero events \\ \gridrow
 Latency, median (IQR; p95) & 442 ms (384--510; 649) & From emission \\
 \bottomrule
 \end{tabularx}
@@ -161,24 +161,24 @@ Four later generations, with their own recordings, targets and selection rules, 
 \begin{table}[t]
 \centering\small
 \caption[Later model generations]{Later model generations, each with its own cohort and threshold rule. Rows are not interchangeable and should not be ranked against Table~\ref{tab-replay}. FA: false activations.}\label{tab-generations}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.30\linewidth}>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}p{0.30\linewidth}I>{\raggedright\arraybackslash}XE}
 \toprule
-\textbf{Model and threshold rule} & \textbf{Outcome} \\
+\headrow \textbf{Model and threshold rule} & \textbf{Outcome} \\
 \midrule
-\multicolumn{2}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{\emph{Live-style benchmark: 20 real-use, 102 moving and 57 resting pinch-ins; 0.61\,h everyday activity}} \\
-First model, \(\tau=0.99\) (manifest) & 7/20, 58/102, 47/57; 9 everyday FA (14.8 per hour) \\
+\multicolumn{2}{E>{\raggedright\arraybackslash}p{\tablespan}E}{\emph{Live-style benchmark: 20 real-use, 102 moving and 57 resting pinch-ins; 0.61\,h everyday activity}} \\ \gridrow
+First model, \(\tau=0.99\) (manifest) & 7/20, 58/102, 47/57; 9 everyday FA (14.8 per hour) \\ \gridrow
 CNNv2, \(\tau=0.995\) chosen out of fold on training recordings & 13/20, 80/102, 44/57; no everyday FA; one FA each in moving and resting recordings \\
 \midrule
-\multicolumn{2}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{\emph{Paired binary detectors, 11 held-out recordings (archived summary only)}} \\
-Pinch-in, \(\tau=0.99\) by trainer budget & 95/120; 3.6 FA per hour; median 451\,ms \\
+\multicolumn{2}{E>{\raggedright\arraybackslash}p{\tablespan}E}{\emph{Paired binary detectors, 11 held-out recordings (archived summary only)}} \\ \gridrow
+Pinch-in, \(\tau=0.99\) by trainer budget & 95/120; 3.6 FA per hour; median 451\,ms \\ \gridrow
 Pinch-out, \(\tau=0.99\) by trainer budget & 96/127; 3.4 FA per hour; median 434\,ms \\
 \midrule
-\multicolumn{2}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{\emph{Four-class network, 16 test recordings, state delayed by 500\,ms (seed 17)}} \\
-Decisions, \(\tau=0.8\) chosen on validation & 95.73\% accuracy, 77.09\% balanced accuracy, 77.84\% macro-F1; pinch-hold recall 49.9\% \\
+\multicolumn{2}{E>{\raggedright\arraybackslash}p{\tablespan}E}{\emph{Four-class network, 16 test recordings, state delayed by 500\,ms (seed 17)}} \\ \gridrow
+Decisions, \(\tau=0.8\) chosen on validation & 95.73\% accuracy, 77.09\% balanced accuracy, 77.84\% macro-F1; pinch-hold recall 49.9\% \\ \gridrow
 Events & Pinch-in 125/179, 13.3 FA per hour; pinch-out 140/181, 21.7 per hour; hold entry 122/167, 46.3 per hour \\
 \midrule
-\multicolumn{2}{@{}>{\raggedright\arraybackslash}p{\linewidth}@{}}{\emph{The eight evaluation recordings of Table~\ref{tab-replay} (same cohort as the first model)}} \\
-First model, \(\tau=0.99\) & Pinch-in 47/57; no FA in 0.48\,h \\
+\multicolumn{2}{E>{\raggedright\arraybackslash}p{\tablespan}E}{\emph{The eight evaluation recordings of Table~\ref{tab-replay} (same cohort as the first model)}} \\ \gridrow
+First model, \(\tau=0.99\) & Pinch-in 47/57; no FA in 0.48\,h \\ \gridrow
 Current multi-gesture model, \(\tau\) per gesture chosen out of fold on training recordings & Pinch-in 40/57, 4 FA (8.3 per hour); pinch-out 53/59, 6.3 per hour; hold entry 37/56, 6.2 per hour \\
 \bottomrule
 \end{tabularx}
@@ -208,7 +208,7 @@ The first model's row matters on its own. On 0.61\,h of everyday activity record
 
 \textbf{Four-class network.} A single CNNv2 backbone with a softmax over background, pinch-in, pinch-out and pinch-hold was trained with three seeds on 18 recordings, with 4 for validation and 16 for test, and source streams verified disjoint by hash. Its target is the annotated state 500\,ms before each decision, not the binary onset target, and no stillness or jerk gate was applied. The confidence threshold was selected by macro-F1 on validation only. Accuracy is high because background makes up 91.5\% of decisions; the balanced accuracy and per-class recall tell a different story, and 41\% of pinch-hold decisions were classified as background (Fig.~\ref{fig-confusion}). In continuous replay the same model produced 13--46 false activations per hour. The three seeds gave 95.2--95.7\% accuracy and 77.3--78.2\% macro-F1 on the same split, a stability check rather than a confidence interval. Because targets, gating and thresholds differ, this is not a test of joint against separate detectors; hold entry is not hold-duration accuracy; and the 725--744\,ms median latency includes the deliberate 500\,ms label delay.
 
-\textbf{Current multi-gesture model.} The model the application now runs is a CNNv2 with a softmax over no gesture, pinch-in, pinch-hold and pinch-out onsets, each gesture with its own threshold (0.90, 0.95 and 0.95) chosen out of fold on 24 training recordings within five false activations per hour. Its held-out set contains exactly the eight sensor streams behind Table~\ref{tab-replay}, confirmed by hashing, so it is the one later model that can be compared with the first on the same recordings and false-activation exposure. We replayed the deployed model file with the trainer version it was trained with. Under the application's later 100--900\,ms window this reproduced the application's stored figures exactly (pinch-in 42/57, pinch-out 55/59, hold entry 38/55). A start counts only if its match window opens inside the recording's scored stretch, which begins once the model's 11\,s input window is full; one hold start lies 100--300\,ms before that point, so it is eligible under the 300\,ms window but not the 100\,ms one, hence 56 hold entries below against 55. Under this paper's 300--900\,ms window it caught 40 of 57 pinch-ins with four false activations in 0.48\,h (8.3 per hour, median latency 456\,ms), 53 of 59 pinch-outs (6.3 per hour) and 37 of 56 hold entries (6.2 per hour). On this cohort the newer model therefore catches fewer pinch-ins than the first model and fires during everyday activity where the first did not, the opposite of the CNNv2 benchmark's ranking. Its own trainer flagged the pinch-in rate as above the five-per-hour budget, and the application runs it in Monitor mode. Across thresholds its pinch-in curve stays below the first model's (Fig.~\ref{fig-operating}); among the swept thresholds with zero observed false activations, the highest catches are 39 of 57 pinch-ins, 52 of 59 pinch-outs and 35 of 56 hold entries, at thresholds 0.999, 0.999 and 0.995 respectively. These evaluation sweeps describe sensitivity, not newly selected deployment thresholds. Its detectors rarely confuse one gesture for another: one hold start fired the pinch-out detector and one pinch-out the hold detector, and the remaining errors are misses (Fig.~\ref{fig-event-confusion}). The two comparisons use different recordings, which is the point: which model looks better depends on the cohort, and neither cohort is a prospective test.
+\textbf{Current multi-gesture model.} The model the application now runs is a CNNv2 with a softmax over no gesture, pinch-in, pinch-hold and pinch-out onsets, each gesture with its own threshold (0.90, 0.95 and 0.95) chosen out of fold on 24 training recordings within five false activations per hour. Its held-out set contains exactly the eight sensor streams behind Table~\ref{tab-replay}, confirmed by hashing, so it is the one later model that can be compared with the first on the same recordings and false-activation exposure. We replayed the deployed model file with the trainer version it was trained with. Under the application's later 100--900\,ms window this reproduced the application's stored figures exactly (pinch-in 42/57, pinch-out 55/59, hold entry 38/55). A start counts only if its match window opens inside the recording's scored stretch, which begins once the model's 11\,s input window is full; one hold start lies 100--300\,ms before that point, so it is eligible under the 300\,ms window but not the 100\,ms one, hence 56 hold entries below against 55. Under this report's 300--900\,ms window it caught 40 of 57 pinch-ins with four false activations in 0.48\,h (8.3 per hour, median latency 456\,ms), 53 of 59 pinch-outs (6.3 per hour) and 37 of 56 hold entries (6.2 per hour). On this cohort the newer model therefore catches fewer pinch-ins than the first model and fires during everyday activity where the first did not, the opposite of the CNNv2 benchmark's ranking. Its own trainer flagged the pinch-in rate as above the five-per-hour budget, and the application runs it in Monitor mode. Across thresholds its pinch-in curve stays below the first model's (Fig.~\ref{fig-operating}); among the swept thresholds with zero observed false activations, the highest catches are 39 of 57 pinch-ins, 52 of 59 pinch-outs and 35 of 56 hold entries, at thresholds 0.999, 0.999 and 0.995 respectively. These evaluation sweeps describe sensitivity, not newly selected deployment thresholds. Its detectors rarely confuse one gesture for another: one hold start fired the pinch-out detector and one pinch-out the hold detector, and the remaining errors are misses (Fig.~\ref{fig-event-confusion}). The two comparisons use different recordings, which is the point: which model looks better depends on the cohort, and neither cohort is a prospective test.
 \else
 \textbf{CNNv2}, a redesigned network, caught 13 of 20 real-use pinches on a later benchmark against the first model's 7, with no everyday false activation in 0.61\,h against nine (14.8 per hour, above the first model's 6.2 per hour bound). \textbf{Paired detectors} caught 95/120 starts and 96/127 releases (3.6 and 3.4 per hour; archived summary only). \textbf{A four-class network} on a 500\,ms-delayed state reached 95.73\% decision accuracy because background is 91.5\% of decisions, yet balanced accuracy was 77.09\%\ifmorefigures{} (Fig.~\ref{fig-confusion})\fi{} and replay gave 13--46 false activations per hour: high accuracy is not reliable control. \textbf{The multi-gesture model the application now runs}, replayed on Table~\ref{tab-replay}'s eight recordings and window, caught 40/57 pinch-ins with four false activations (8.3 per hour): no improvement on that cohort (Fig.~\ref{fig-operating}); its errors are misses, not confusions (Fig.~\ref{fig-event-confusion}).
 \fi

@@ -19,6 +19,14 @@
 %   \ifmorefigures <figure> \fi
 % paper-lncs.tex and report.tex set \morefigurestrue; paper-ieee.tex leaves it false.
 \newif\ifmorefigures
+% What the document calls itself; report.tex changes it to "report".
+\newcommand{\thisdocument}{paper}
+% Table hooks: plain booktabs in the papers, a full grid in the report (report/style.tex).
+\newcolumntype{E}{@{}}% outer edge
+\newcolumntype{I}{}% between columns
+\newcommand{\headrow}{}% before a header row
+\newcommand{\gridrow}{}% between body rows
+\newcommand{\tablespan}{\linewidth}% width of a full-width cell
 \newcommand{\paperTitle}{Look, Pinch, Turn: Continuous Desktop Control with Unmodified Consumer Wearables}
 \newcommand{\paperShortTitle}{Look, Pinch, Turn}
 % Registered M.Tech dissertation title, used on the report.

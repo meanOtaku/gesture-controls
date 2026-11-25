@@ -2,66 +2,47 @@
 % If your institution prescribes an order or wording, follow it and adjust here.
 
 % ---------------------------------------------------------------- Title page
-% Layout follows the mid-term dissertation progress report.
 \newcommand{\institute}{Maulana Azad National Institute of Technology, Bhopal}
 \newcommand{\department}{Department of Mechanical Engineering}
 \newcommand{\degree}{Master of Technology in Robotics and Automation}
 \newcommand{\scholarNo}{25216061107}
 \newcommand{\supervisorA}{Dr.\ Vijay Bhaskar Semwal}
 \newcommand{\supervisorB}{Dr.\ Jitendra Adhikari}
-\newcommand{\submissionDate}{\todo{month year}}
+\newcommand{\submissionDate}{November 2026}
 
-\begin{titlepage}
-\centering
-\definecolor{manitblue}{RGB}{31,56,100}
-{\normalsize\bfseries\color{manitblue} \MakeUppercase{\institute}\par}
-\vspace{0.2cm}
-{\normalsize \department{} --- M.Tech (Robotics and Automation)\par}
-\vspace{1.2cm}
+\begingroup
+\centering\setlength{\parskip}{0pt}
 \includegraphics[width=3.2cm]{figures/manit-logo.jpg}\par
-\vspace{1.2cm}
-{\Large\bfseries\color{manitblue} M.TECH DISSERTATION REPORT\par}
-\vspace{1.2cm}
-{\Large\bfseries\itshape\color{manitblue} \reportTitle\par}
-\vspace{1.2cm}
-{\normalsize Submitted in partial fulfilment of the requirements for the award of the degree of\par}
-{\normalsize\bfseries \degree\par}
-\vspace{1.2cm}
-\renewcommand{\arraystretch}{1.5}
-\begin{tabular}{|p{4cm}|p{6.5cm}|}
-\hline
-\textbf{Submitted by:} & \authorName \\ \hline
-\textbf{Scholar No.:} & \scholarNo \\ \hline
-\textbf{Supervisors:} & \supervisorA{} \newline \supervisorB \\ \hline
-\end{tabular}
-\vfill
-{\normalsize \submissionDate\par}
-\end{titlepage}
+\vspace{0.4cm}
+{\fontsize{16}{24}\selectfont\bfseries \MakeUppercase{\institute}\par}
+\vspace{0.3cm}
+{\fontsize{14}{20}\selectfont\bfseries \department\par}
+\vspace{0.2cm}
+{\bfseries MTech -- Robotics and Automation\par}
+\vspace{0.7cm}
+{\bfseries M.Tech Dissertation Report\par}
+\vspace{0.5cm}
+Title:\par
+\vspace{0.2cm}
+{\fontsize{14}{22}\selectfont\bfseries ``\reportTitle''\par}
+\vspace{0.5cm}
+Submitted in partial fulfilment of the requirements for the award of the degree of\par
+{\bfseries\degree\par}
+\vspace{0.9cm}
+Under the Supervision of\par
+{\bfseries\supervisorA\par\supervisorB\par}
+\vspace{0.8cm}
+Submitted by\par
+{\bfseries\authorName\par Scholar No.\ \scholarNo\par}
+\vspace{0.8cm}
+\submissionDate\par
+\endgroup
+\clearpage
 
-% ---------------------------------------------------------------- Certificate
-\chapter*{Certificate}
-\addcontentsline{toc}{chapter}{Certificate}
-
-This is to certify that the dissertation entitled ``\reportTitle'', submitted by \authorName{} (Scholar No.\ \scholarNo) in partial fulfilment of the requirements for the award of the degree of \degree{}, \department, \institute, is a record of the candidate's own work, carried out under our supervision.
-\todo{replace with MANIT's prescribed certificate wording if there is one}
-
-\vspace{3cm}
-\noindent
-\begin{minipage}[t]{0.45\linewidth}
-\supervisorA\\
-Supervisor\\
-\department\\
-MANIT Bhopal
-\end{minipage}\hfill
-\begin{minipage}[t]{0.45\linewidth}
-\supervisorB\\
-Supervisor\\
-\department\\
-MANIT Bhopal
-\end{minipage}
 
 % ---------------------------------------------------------------- Declaration
-\chapter*{Declaration}
+\clearpage
+\chapter*{Declaration}\phantomsection
 \addcontentsline{toc}{chapter}{Declaration}
 
 I hereby declare that the work presented in this dissertation, entitled ``\reportTitle'', submitted in partial fulfilment of the requirements for the award of the degree of \degree{} in the \department, \institute, is my own work, carried out under the supervision of \supervisorA{} and \supervisorB.
@@ -71,11 +52,12 @@ Where I have used the work of others, it is acknowledged and cited. The system d
 \vspace{2.5cm}
 \noindent\authorName\\
 Scholar No.\ \scholarNo\\
-Date: \todo{date}\\
+Date: \rule{4cm}{0.4pt}\\
 Place: Bhopal
 
 % ---------------------------------------------------------------- Acknowledgements
-\chapter*{Acknowledgements}
+\clearpage
+\chapter*{Acknowledgements}\phantomsection
 \addcontentsline{toc}{chapter}{Acknowledgements}
 
 I am deeply grateful to my supervisor, \supervisorA, who inspired this project and set its direction. Dr.\ Semwal's guidance and encouragement kept the work moving through every stage, from the first prototype to this report.
@@ -90,7 +72,8 @@ Finally, I thank my family and friends for their patience and support throughout
 \noindent\authorName
 
 % ---------------------------------------------------------------- Abstract
-\chapter*{Abstract}
+\clearpage
+\chapter*{Abstract}\phantomsection
 \addcontentsline{toc}{chapter}{Abstract}
 \input{abstract}
 
@@ -98,29 +81,35 @@ Finally, I thank my family and friends for their patience and support throughout
 \noindent\textbf{Keywords:} smartwatch, photoplethysmography, inertial sensing, head-directed selection, pinch gestures, continuous gesture detection, augmented reality, virtual reality.
 
 % ---------------------------------------------------------------- Lists
+\clearpage
 \tableofcontents
+\clearpage
 \listoffigures
 \listoftables
 
 % ---------------------------------------------------------------- Abbreviations
-\chapter*{List of Abbreviations}
+\clearpage
+\chapter*{List of Abbreviations}\phantomsection
 \addcontentsline{toc}{chapter}{List of Abbreviations}
 
-\begin{tabular}{@{}ll@{}}
-AR/VR & Augmented reality / virtual reality \\
-AUC & Area under the (receiver-operating-characteristic) curve \\
-BLE & Bluetooth Low Energy \\
-CI & Continuous integration \\
-CNN & Convolutional neural network \\
-FAR & False-activation rate (false events per hour of no-gesture time) \\
-GATT & Generic Attribute Profile (Bluetooth) \\
-IMU & Inertial measurement unit (accelerometer and gyroscope) \\
-IQR & Interquartile range \\
-MAD & Median absolute deviation \\
-mDNS & Multicast DNS \\
-MTU & Maximum transmission unit \\
-PPG & Photoplethysmography \\
-ROC & Receiver operating characteristic \\
-SDK & Software development kit \\
-SHA-256 & Secure Hash Algorithm, 256-bit \\
-\end{tabular}
+{\setstretch{1}\footnotesize
+\begin{tabular}{|l|l|}
+\hline
+\headrow \textbf{Abbreviation} & \textbf{Meaning} \\ \hline
+AR/VR & Augmented reality / virtual reality \\ \hline
+AUC & Area under the (receiver-operating-characteristic) curve \\ \hline
+BLE & Bluetooth Low Energy \\ \hline
+CI & Continuous integration \\ \hline
+CNN & Convolutional neural network \\ \hline
+FAR & False-activation rate (false events per hour of no-gesture time) \\ \hline
+GATT & Generic Attribute Profile (Bluetooth) \\ \hline
+IMU & Inertial measurement unit (accelerometer and gyroscope) \\ \hline
+IQR & Interquartile range \\ \hline
+MAD & Median absolute deviation \\ \hline
+mDNS & Multicast DNS \\ \hline
+MTU & Maximum transmission unit \\ \hline
+PPG & Photoplethysmography \\ \hline
+ROC & Receiver operating characteristic \\ \hline
+SDK & Software development kit \\ \hline
+SHA-256 & Secure Hash Algorithm, 256-bit \\ \hline
+\end{tabular}}

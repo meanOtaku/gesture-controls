@@ -7,7 +7,7 @@ variants are frozen in [`../archive/`](../archive/) for reference only.
 | --- | --- | --- |
 | `paper-ieee.tex` | IEEE conference paper (`IEEEtran`, conference mode) | Latest verified build: 6 pages including references; confirm the target venue's limit |
 | `paper-lncs.tex` | Springer LNCS conference paper (`llncs`, `splncs04`) | Latest verified build: 18 pages including references; confirm the target venue's limit |
-| `report.tex` | Project report (`report` class, 12 pt, 1.5 spacing) | Latest verified build: 68 physical PDF pages including front matter and appendices |
+| `report.tex` | Project report (`report` class, Times 12 pt, 1.5 spacing; look set in `report/style.tex`) | Latest verified build: 54 physical PDF pages including front matter and appendices |
 
 Build any of them with `latexmk -pdf <file>.tex`. PDFs and TeX temporaries are git-ignored.
 The LNCS paper and the report use `placeins` (`tlmgr install placeins`); without it they fall back to
@@ -21,7 +21,7 @@ abstract.tex            shared abstract
 preamble-common.tex     shared packages, \todo, title/author macros
 sections/NN-*.tex       shared paper sections (the scientific content)
 sections/00-all.tex     paper section order
-report/*.tex            report-only chapters (front matter, requirements, implementation, testing, appendices)
+report/*.tex            report-only chapters (look, front matter, research gap, requirements, implementation, testing, appendices)
 figures/                figures used by all builds
 refs.bib                one bibliography (entries with % VERIFY still need checking)
 ```

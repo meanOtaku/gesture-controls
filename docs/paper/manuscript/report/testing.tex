@@ -9,24 +9,24 @@ Alongside the detection results above, the software is checked by automated test
 
 Table~\ref{tab:tests} lists the automated tests by component. The counts are the number of test functions or test cases in the repository at the time of writing.
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \caption{Automated tests by component.}\label{tab:tests}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X r l@{}}
+\begin{tabularx}{\linewidth}{E>{\raggedright\arraybackslash}XIrIlE}
 \toprule
-\textbf{Component} & \textbf{Tests} & \textbf{Language} \\
+\headrow \textbf{Component} & \textbf{Tests} & \textbf{Language} \\
 \midrule
-Desktop backend (Tauri) & 368 & Rust \\
-Label inference (bundle validation, trees, CNN) & 122 & Rust \\
-Gesture recipe engine & 88 & Rust \\
-Interaction engine (calibration, dwell, wrist mapper, gesture policy) & 71 & Rust \\
-Model Lab domain & 46 & Rust \\
-Watch transport (BLE, WebSocket, framing) & 45 & Rust \\
-Volume and system control & 47 & Rust \\
-Head tracking (native and UDP providers) & 23 & Rust \\
-Protocol and pinch inference & 23 & Rust \\
-Desktop front end (158 test files) & 1,002 & TypeScript \\
-Label trainer and replay & 93 & Python \\
+Desktop backend (Tauri) & 368 & Rust \\ \gridrow
+Label inference (bundle validation, trees, CNN) & 122 & Rust \\ \gridrow
+Gesture recipe engine & 88 & Rust \\ \gridrow
+Interaction engine (calibration, dwell, wrist mapper, gesture policy) & 71 & Rust \\ \gridrow
+Model Lab domain & 46 & Rust \\ \gridrow
+Watch transport (BLE, WebSocket, framing) & 45 & Rust \\ \gridrow
+Volume and system control & 47 & Rust \\ \gridrow
+Head tracking (native and UDP providers) & 23 & Rust \\ \gridrow
+Protocol and pinch inference & 23 & Rust \\ \gridrow
+Desktop front end (158 test files) & 1,002 & TypeScript \\ \gridrow
+Label trainer and replay & 93 & Python \\ \gridrow
 Watch application & 78 & Kotlin \\
 \bottomrule
 \end{tabularx}

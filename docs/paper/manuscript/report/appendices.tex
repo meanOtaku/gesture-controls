@@ -17,18 +17,22 @@ This appendix summarises the development workflow documented in \nolinkurl{docs/
 
 Use the Node.js version specified by the checkout's \nolinkurl{.nvmrc}, the host prerequisites in \nolinkurl{docs/development/running-project.md}, a compatible Galaxy Watch and supported Sony headset tracking. Training additionally requires a complete repository checkout and \nolinkurl{uv} on the executable search path; importing an existing model does not require retraining. From the repository root:
 
+\par\noindent\begin{minipage}{\linewidth}
 \begin{verbatim}
 npm ci
 npm start
 \end{verbatim}
+\end{minipage}\par
 
 On macOS and Windows, the launcher uses the in-process headset tracker by default. Linux lacks the upstream hardware backend; sample-sender development is not evidence of physical Sony tracking. The documented sample workflow is:
 
+\par\noindent\begin{minipage}{\linewidth}
 \begin{verbatim}
 npm run tauri -- dev
 # In a separate terminal:
 python3 tools/sony-head-tracker/scripts/send_sample.py
 \end{verbatim}
+\end{minipage}\par
 
 \section{Connect, record and review}
 

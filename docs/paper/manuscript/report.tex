@@ -6,25 +6,23 @@
 \input{preamble-common}
 \fulltrue
 \morefigurestrue
-\usepackage[margin=2.5cm]{geometry}
-\usepackage{setspace}
-\onehalfspacing
+\input{report/style}
+\renewcommand{\thisdocument}{report}
 \usepackage[numbers]{natbib}
 \usepackage[hidelinks]{hyperref}
 \IfFileExists{placeins.sty}{\usepackage{placeins}}{\input{floatbarrier-fallback}}
 \let\sect\chapter
 \let\subsect\section
-\newenvironment{widefigure}{\begin{figure}[htbp]}{\end{figure}}
-\newenvironment{pagewidefigure}{\begin{figure}[htbp]}{\end{figure}}
+\newenvironment{widefigure}{\begin{figure}[!htbp]}{\end{figure}}
+\newenvironment{pagewidefigure}{\begin{figure}[!htbp]}{\end{figure}}
 \begin{document}
-\pagenumbering{roman}
 \input{report/front-matter}
 \clearpage
-\pagenumbering{arabic}
 
 \input{sections/01-introduction}
 \input{report/intro-extra}
 \input{sections/02-related-work}
+\input{report/research-gap}
 \input{report/requirements}
 \input{sections/03-system-design}
 \input{report/implementation}
@@ -33,13 +31,26 @@
 \input{sections/06-results}
 \input{report/testing}
 \input{sections/07-discussion}
+% One chapter for limitations and future scope: the shared headings drop one level here.
+\chapter{Limitations and Future Scope}\label{ch:limitations-future}
+\begingroup
+\let\sect\section
+\let\subsect\subsection
 \input{sections/09-limitations}
+
+\renewcommand{\sect}[1]{\section{Future Scope: #1}}
 \input{sections/08-prospective-protocol}
+\endgroup
+\clearpage % keep the short conclusion on one page
 \input{sections/10-conclusion}
 
+\clearpage
+\renewcommand{\bibname}{References}
+\renewcommand{\bibsection}{\chapter*{\bibname}\phantomsection\addcontentsline{toc}{chapter}{\bibname}}
 \bibliographystyle{plainnat}
 \bibliography{refs}
 
+\clearpage
 \appendix
 \input{report/appendices}
 \end{document}
