@@ -883,49 +883,6 @@ fn sweep_of(
         .collect()
 }
 
-/// The rows of a pair as the watch sends them, in the order they arrive: each pulse sample in a batch of its own sent the
-/// moment it was taken, each motion sample 60 ms after it was taken (the streams are sent separately). The recording's
-/// timestamps are all on the watch's clock, so a batch's send time is its sample's own.
-/// While it lives, macOS treats the app's work as something the user is waiting on: no App Nap. An app not in front is
-/// otherwise napped, its threads held to the slow cores, and a replay in parts that took 18 s took over two minutes.
-struct UserWaiting {
-    #[cfg(target_os = "macos")]
-    activity: Option<(objc2::rc::Retained<objc2_foundation::NSProcessInfo>, ActivityToken)>,
-}
-
-#[cfg(target_os = "macos")]
-type ActivityToken = objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>;
-
-impl UserWaiting {
-    fn begin(reason: &str) -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
-            let info = NSProcessInfo::processInfo();
-            let token = info.beginActivityWithOptions_reason(
-                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-                &NSString::from_str(reason),
-            );
-            Self { activity: Some((info, token)) }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = reason;
-            Self {}
-        }
-    }
-}
-
-impl Drop for UserWaiting {
-    fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
-        if let Some((info, token)) = self.activity.take() {
-            // SAFETY: the token is the one `beginActivityWithOptions:reason:` gave, ended once.
-            unsafe { info.endActivity(&token) };
-        }
-    }
-}
-
 /// A recording's rows, in the order they would reach the app live (`arrivals`: when, pulse first on a tie, which row).
 struct Replayable<'a> {
     ppg: dataset_files::Rows<'a>,
@@ -934,6 +891,9 @@ struct Replayable<'a> {
     arrivals: Vec<(i128, u8, usize)>,
 }
 
+/// The rows of a pair as the watch sends them, in the order they arrive: each pulse sample in a batch of its own sent the
+/// moment it was taken, each motion sample 60 ms after it was taken (the streams are sent separately). The recording's
+/// timestamps are all on the watch's clock, so a batch's send time is its sample's own.
 fn replayable(pair: &Pair) -> Result<Replayable<'_>, String> {
     let ppg = dataset_files::read_ppg(&pair.ppg_csv)?;
     let imu = dataset_files::read_imu(&pair.imu_csv)?;
@@ -1284,7 +1244,7 @@ pub async fn labelling_model_replay(
         {
             return Ok(done.as_ref().clone());
         }
-        let _waiting = UserWaiting::begin("Replaying a recording through its models");
+        let _waiting = crate::user_waiting::UserWaiting::begin("Replaying a recording through its models");
         let done = replay_in_parts(&pair, &|| {
             let (models, _) = label_inference::load_active_models(&registry, &dir);
             Ok(models)

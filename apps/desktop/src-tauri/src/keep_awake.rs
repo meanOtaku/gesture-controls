@@ -6,6 +6,10 @@
 //! 47 s. The graphs lag and empty with every cycle. This holds a "prevent idle system sleep" assertion (what
 //! `caffeinate -i` does) only while the watch is actually streaming, and lets it go once it stops. The
 //! display still sleeps as usual, and closing the lid still sleeps the Mac.
+//!
+//! While it streams the app is also kept from App Nap ([`crate::user_waiting`]): napped, an app not in front has its
+//! threads held to the slow cores and its timers coalesced, so live detection would lag or miss gestures exactly when
+//! you are using another app.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -114,8 +118,10 @@ mod platform {
         fn IOPMAssertionRelease(id: u32) -> i32;
     }
 
-    /// A held IOKit power assertion; released when dropped.
-    pub struct Assertion(u32);
+    use crate::user_waiting::UserWaiting;
+
+    /// A held IOKit power assertion, and no App Nap; both end when dropped.
+    pub struct Assertion(u32, #[allow(dead_code)] UserWaiting);
 
     impl Assertion {
         pub fn create(reason: &str) -> Option<Self> {
@@ -133,7 +139,7 @@ mod platform {
                 )
             };
             if result == SUCCESS {
-                Some(Self(id))
+                Some(Self(id, UserWaiting::begin(reason)))
             } else {
                 tracing::warn!(result, "could not keep the Mac from idle sleep");
                 None

@@ -36,6 +36,7 @@ mod pointer_simulator;
 mod recording_bundle;
 mod recording_sequence;
 mod sealed_test;
+mod user_waiting;
 mod settings;
 mod watch;
 mod watch_power;
