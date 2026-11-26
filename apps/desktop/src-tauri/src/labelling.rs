@@ -1095,11 +1095,39 @@ pub async fn labelling_model_replay(
                 }
             });
         }
-        replay(&pair, models)
+        // The same recording replayed by the same models at the same cut-offs gives the same result: remembered, so running
+        // them again is instant (a long recording took a minute).
+        let key = format!(
+            "{}|{}",
+            dataset_files::pair_sha(&pair.ppg_csv, &pair.imu_csv),
+            models
+                .iter()
+                .map(|m| format!("{}:{}:{:?}", m.version_id, m.model_sha256, m.thresholds))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if let Ok(cache) = REPLAYS.lock()
+            && let Some((_, done)) = cache.iter().find(|(k, _)| *k == key)
+        {
+            return Ok(done.as_ref().clone());
+        }
+        let done = replay(&pair, models)?;
+        if let Ok(mut cache) = REPLAYS.lock() {
+            cache.retain(|(k, _)| *k != key);
+            cache.push((key, std::sync::Arc::new(done.clone())));
+            let over = cache.len().saturating_sub(REPLAYS_KEPT);
+            cache.drain(..over);
+        }
+        Ok(done)
     })
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// The last few replays (`labelling_model_replay`), by recording content and models: about 10 MB each for a long one.
+const REPLAYS_KEPT: usize = 3;
+type ReplayCache = std::sync::Mutex<Vec<(String, std::sync::Arc<Vec<ModelReplay>>)>>;
+static REPLAYS: std::sync::LazyLock<ReplayCache> = std::sync::LazyLock::new(Default::default);
 
 #[cfg(test)]
 mod tests {

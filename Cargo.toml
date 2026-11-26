@@ -54,6 +54,10 @@ opt-level = 3
 [profile.dev.package.pinch-inference]
 opt-level = 3
 
+# Hashing recordings (tens of MB) to check them and to know a replay again ran at ~10 MB/s unoptimized in `tauri dev`.
+[profile.dev.package.sha2]
+opt-level = 3
+
 # Video decoding and image motion run on every video frame even in `tauri dev`.
 [profile.dev.package.drone-link]
 opt-level = 3
