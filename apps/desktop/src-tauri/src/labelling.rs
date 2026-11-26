@@ -886,22 +886,58 @@ fn sweep_of(
 /// The rows of a pair as the watch sends them, in the order they arrive: each pulse sample in a batch of its own sent the
 /// moment it was taken, each motion sample 60 ms after it was taken (the streams are sent separately). The recording's
 /// timestamps are all on the watch's clock, so a batch's send time is its sample's own.
-pub(crate) fn replay(
-    pair: &Pair,
-    models: Vec<label_inference::LoadedModel>,
-) -> Result<Vec<ModelReplay>, String> {
-    use label_inference::{DetectionEvent, LabelRuntime, RuntimeMode};
-    use spatial_protocol::{WatchOrientationSample, WatchPpgBatchSample};
+/// While it lives, macOS treats the app's work as something the user is waiting on: no App Nap. An app not in front is
+/// otherwise napped, its threads held to the slow cores, and a replay in parts that took 18 s took over two minutes.
+struct UserWaiting {
+    #[cfg(target_os = "macos")]
+    activity: Option<(objc2::rc::Retained<objc2_foundation::NSProcessInfo>, ActivityToken)>,
+}
 
+#[cfg(target_os = "macos")]
+type ActivityToken = objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>;
+
+impl UserWaiting {
+    fn begin(reason: &str) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+            let info = NSProcessInfo::processInfo();
+            let token = info.beginActivityWithOptions_reason(
+                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                &NSString::from_str(reason),
+            );
+            Self { activity: Some((info, token)) }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = reason;
+            Self {}
+        }
+    }
+}
+
+impl Drop for UserWaiting {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some((info, token)) = self.activity.take() {
+            // SAFETY: the token is the one `beginActivityWithOptions:reason:` gave, ended once.
+            unsafe { info.endActivity(&token) };
+        }
+    }
+}
+
+/// A recording's rows, in the order they would reach the app live (`arrivals`: when, pulse first on a tie, which row).
+struct Replayable<'a> {
+    ppg: dataset_files::Rows<'a>,
+    imu: dataset_files::Rows<'a>,
+    origin: i128,
+    arrivals: Vec<(i128, u8, usize)>,
+}
+
+fn replayable(pair: &Pair) -> Result<Replayable<'_>, String> {
     let ppg = dataset_files::read_ppg(&pair.ppg_csv)?;
     let imu = dataset_files::read_imu(&pair.imu_csv)?;
     let origin = origin_of(&ppg, &imu);
-    let ms = |stamp: i128| ms_after(stamp, origin);
-    let field = |line: &str, i: usize| {
-        line.split(',')
-            .nth(i)
-            .and_then(|v| v.trim().parse::<f64>().ok())
-    };
     // (arrival, pulse first on a tie, index)
     let mut arrivals: Vec<(i128, u8, usize)> = ppg
         .rows
@@ -916,7 +952,132 @@ pub(crate) fn replay(
             .map(|(i, r)| (r.stamp + 60_000_000, 1, i)),
     );
     arrivals.sort();
+    Ok(Replayable { ppg, imu, origin, arrivals })
+}
 
+/// The active models run over the recording as the app runs them live, in one pass from the first row to the last. The
+/// reference [`replay_in_parts`] must equal.
+pub(crate) fn replay(
+    pair: &Pair,
+    models: Vec<label_inference::LoadedModel>,
+) -> Result<Vec<ModelReplay>, String> {
+    let recording = replayable(pair)?;
+    let n = recording.arrivals.len();
+    let (results, thresholds) = replay_part(&recording, models, 0, 0, n);
+    Ok(with_sweeps(results, &thresholds))
+}
+
+/// How long before its own rows a part of [`replay_in_parts`] starts replaying, to have the history, the clock estimate
+/// and the detection state the one pass has there: more than any model reads (11 s for the CNNs before v3).
+const PART_WARM_UP_NS: i128 = 30_000_000_000;
+/// A part is at least this long; a shorter recording is replayed in one pass.
+const PART_AT_LEAST_NS: i128 = 60_000_000_000;
+
+/// [`replay`] split into parts replayed at the same time, one thread each (as many as the computer has cores, at most 8):
+/// a v3 model is millions of multiply-adds a decision, and a long recording took a minute in one pass. Each part keeps
+/// what came of its own rows, after replaying the [`PART_WARM_UP_NS`] before them (whose results it drops), and goes on
+/// past its last row only until the detections it started have ended. Joined in order, the parts give what one pass
+/// gives. `load` gives each part models of its own (a multi-gesture model's outputs share a cache, which parts must not).
+pub(crate) fn replay_in_parts(
+    pair: &Pair,
+    load: &(dyn Fn() -> Result<Vec<label_inference::LoadedModel>, String> + Sync),
+) -> Result<Vec<ModelReplay>, String> {
+    replay_in_parts_of(pair, load, PART_AT_LEAST_NS, 8, PART_WARM_UP_NS)
+}
+
+/// [`replay_in_parts`] with parts at least `at_least_ns` long, at most `most` of them, each warmed up for `warm_up_ns`.
+fn replay_in_parts_of(
+    pair: &Pair,
+    load: &(dyn Fn() -> Result<Vec<label_inference::LoadedModel>, String> + Sync),
+    at_least_ns: i128,
+    most: usize,
+    warm_up_ns: i128,
+) -> Result<Vec<ModelReplay>, String> {
+    let recording = replayable(pair)?;
+    let n = recording.arrivals.len();
+    let span = match (recording.arrivals.first(), recording.arrivals.last()) {
+        (Some(first), Some(last)) => last.0 - first.0,
+        _ => 0,
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |c| c.get()).min(most);
+    let parts = (cores as i128).min(span / at_least_ns).max(1) as usize;
+    if parts == 1 {
+        let (results, thresholds) = replay_part(&recording, load()?, 0, 0, n);
+        return Ok(with_sweeps(results, &thresholds));
+    }
+    let bounds: Vec<usize> = (0..=parts).map(|k| k * n / parts).collect();
+    let models: Vec<Vec<label_inference::LoadedModel>> = (0..parts).map(|_| load()).collect::<Result<_, _>>()?;
+    let done: Vec<(Vec<ModelReplay>, Vec<model_lab_core::Thresholds>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = models
+            .into_iter()
+            .enumerate()
+            .map(|(k, models)| {
+                let recording = &recording;
+                let (own_from, own_to) = (bounds[k], bounds[k + 1]);
+                let warm_from = if own_from == 0 {
+                    0
+                } else {
+                    let at = recording.arrivals[own_from].0 - warm_up_ns;
+                    recording.arrivals.partition_point(|a| a.0 < at)
+                };
+                scope.spawn(move || {
+                    // Work the user is waiting on: without this, macOS can keep a thread started here on its slow cores.
+                    #[cfg(target_os = "macos")]
+                    unsafe {
+                        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
+                    }
+                    replay_part(recording, models, warm_from, own_from, own_to)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("a replay part panicked")).collect()
+    });
+    let thresholds = done[0].1.clone();
+    let mut parts = done.into_iter().map(|(results, _)| results);
+    let mut joined = parts.next().unwrap_or_default();
+    for part in parts {
+        for (all, more) in joined.iter_mut().zip(part) {
+            all.times_ms.extend(more.times_ms);
+            all.scores.extend(more.scores);
+            all.detections.extend(more.detections);
+            for reason in more.rejections {
+                if all.rejections.len() < 5 && !all.rejections.contains(&reason) {
+                    all.rejections.push(reason);
+                }
+            }
+        }
+    }
+    Ok(with_sweeps(joined, &thresholds))
+}
+
+fn with_sweeps(mut results: Vec<ModelReplay>, thresholds: &[model_lab_core::Thresholds]) -> Vec<ModelReplay> {
+    for (result, thresholds) in results.iter_mut().zip(thresholds) {
+        result.sweep = sweep_of(&result.times_ms, &result.scores, thresholds);
+    }
+    results
+}
+
+/// Replays `recording.arrivals[from..]` and keeps what came of `own_from..own_to` (scores, detection starts, reasons a
+/// stretch was not scored); past `own_to` it goes on only until the detections started in its own rows have ended. Every
+/// result but its sweep, and each model's thresholds.
+fn replay_part(
+    recording: &Replayable<'_>,
+    models: Vec<label_inference::LoadedModel>,
+    from: usize,
+    own_from: usize,
+    own_to: usize,
+) -> (Vec<ModelReplay>, Vec<model_lab_core::Thresholds>) {
+    use label_inference::{DetectionEvent, LabelRuntime, RuntimeMode};
+    use spatial_protocol::{WatchOrientationSample, WatchPpgBatchSample};
+
+    let Replayable { ppg, imu, origin, arrivals } = recording;
+    let origin = *origin;
+    let ms = |stamp: i128| ms_after(stamp, origin);
+    let field = |line: &str, i: usize| {
+        line.split(',')
+            .nth(i)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+    };
     let mut results: Vec<ModelReplay> = models
         .iter()
         .map(|model| ModelReplay {
@@ -940,10 +1101,17 @@ pub(crate) fn replay(
     runtime.set_models(models);
     runtime.set_mode(RuntimeMode::Monitor);
     let base: i128 = 10_000_000_000 - origin;
+    // Detections started in this part's own rows and not yet ended.
     let mut open: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    // Each label's latest decision, own or not: a detection still on at the end lasts to it.
+    let mut last_decision: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
     let mut previous_motion: Option<u64> = None;
     let mut previous_pulse: Option<u64> = None;
-    for (arrival, kind, index) in arrivals {
+    for (position, &(arrival, kind, index)) in arrivals.iter().enumerate().skip(from) {
+        if position >= own_to && open.is_empty() {
+            break;
+        }
+        let own = (own_from..own_to).contains(&position);
         let received = u64::try_from(arrival + base).unwrap_or(0);
         let output = if kind == 0 {
             let row = &ppg.rows[index];
@@ -1002,8 +1170,12 @@ pub(crate) fn replay(
             )
         };
         for score in &output.scores {
-            if let Some(result) = results.iter_mut().find(|r| r.label == score.label.as_str()) {
-                result.times_ms.push(ms(i128::from(score.timestamp_ns)));
+            let at = ms(i128::from(score.timestamp_ns));
+            last_decision.insert(score.label.to_string(), at);
+            if own
+                && let Some(result) = results.iter_mut().find(|r| r.label == score.label.as_str())
+            {
+                result.times_ms.push(at);
                 result.scores.push(score.confidence);
             }
         }
@@ -1014,7 +1186,9 @@ pub(crate) fn replay(
                     timestamp_ns,
                     ..
                 } => {
-                    open.insert(label.to_string(), ms(i128::from(*timestamp_ns)));
+                    if own {
+                        open.insert(label.to_string(), ms(i128::from(*timestamp_ns)));
+                    }
                 }
                 DetectionEvent::Falling {
                     label,
@@ -1035,15 +1209,17 @@ pub(crate) fn replay(
                 DetectionEvent::Active { .. } => {}
             }
         }
-        for rejection in &output.rejections {
-            if let Some(result) = results
-                .iter_mut()
-                .find(|r| r.label == rejection.label.as_str())
-                && result.rejections.len() < 5
-            {
-                let text = rejection.reason.to_string();
-                if !result.rejections.contains(&text) {
-                    result.rejections.push(text);
+        if own {
+            for rejection in &output.rejections {
+                if let Some(result) = results
+                    .iter_mut()
+                    .find(|r| r.label == rejection.label.as_str())
+                    && result.rejections.len() < 5
+                {
+                    let text = rejection.reason.to_string();
+                    if !result.rejections.contains(&text) {
+                        result.rejections.push(text);
+                    }
                 }
             }
         }
@@ -1051,7 +1227,7 @@ pub(crate) fn replay(
     // A detection still on at the end lasts to the last decision.
     for (label, start) in open {
         if let Some(result) = results.iter_mut().find(|r| r.label == label) {
-            let end = result.times_ms.last().copied().unwrap_or(start);
+            let end = last_decision.get(&label).copied().unwrap_or(start);
             result.detections.push(ManualInterval {
                 start_ms: start,
                 end_ms: end,
@@ -1059,10 +1235,7 @@ pub(crate) fn replay(
             });
         }
     }
-    for (result, thresholds) in results.iter_mut().zip(&thresholds) {
-        result.sweep = sweep_of(&result.times_ms, &result.scores, thresholds);
-    }
-    Ok(results)
+    (results, thresholds)
 }
 
 /// Runs every active model over the recording, as the app runs it live (in Monitor: nothing acts on it), to show where it
@@ -1111,7 +1284,11 @@ pub async fn labelling_model_replay(
         {
             return Ok(done.as_ref().clone());
         }
-        let done = replay(&pair, models)?;
+        let _waiting = UserWaiting::begin("Replaying a recording through its models");
+        let done = replay_in_parts(&pair, &|| {
+            let (models, _) = label_inference::load_active_models(&registry, &dir);
+            Ok(models)
+        })?;
         if let Ok(mut cache) = REPLAYS.lock() {
             cache.retain(|(k, _)| *k != key);
             cache.push((key, std::sync::Arc::new(done.clone())));
@@ -1541,6 +1718,85 @@ mod tests {
                 started.elapsed().as_secs_f64()
             );
             assert!(model.scores.len() > 1000);
+        }
+    }
+
+    /// The pulse + motion trees fixture on its test trace, replayed in 3 s parts each warmed up for 12 s (more than its 5.6 s
+    /// history): the same as one pass, scores, detections and all.
+    #[test]
+    fn a_replay_in_parts_is_the_one_pass_replay() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../crates/label-inference/tests/fixtures/ppg_imu_onset_100hz_bundle");
+        let expected: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
+        let mut ppg = dataset_files::ppg_header();
+        for (i, r) in expected["samples"].as_array().unwrap().iter().enumerate() {
+            ppg += &format!("\n{},{},{},{},{},0,,", r[0].as_u64().unwrap(), i, r[1], r[2], r[3]);
+        }
+        let mut imu = dataset_files::imu_header();
+        for (i, r) in expected["motion"].as_array().unwrap().iter().enumerate() {
+            imu += &format!("\n{},{},{},{},{},{},{},{},1,0,0,0,,", r[0].as_u64().unwrap(), i, r[1], r[2], r[3], r[4], r[5], r[6]);
+        }
+        let pair = dataset_files::parse_pair_with(&format!("{ppg}\n"), &format!("{imu}\n"), false).unwrap();
+        let load = || {
+            use model_lab_core::{LifecycleState, ModelOrigin, ModelVersion, ModelVersionId, ProjectId};
+            let bundle = label_inference::validate_bundle(&dir, None).map_err(|e| e.to_string())?;
+            let mut version = ModelVersion::new(
+                ModelVersionId::new("trees-fixture").unwrap(),
+                ProjectId::new("p").unwrap(),
+                bundle.manifest.target_label.clone(),
+                ModelOrigin::Imported,
+                true,
+                Some(bundle.model_sha256.clone()),
+                "models/fixture".into(),
+                bundle.manifest.input_contract(),
+                bundle.manifest.threshold_config(),
+                bundle.manifest.quality,
+                "2026-11-26T00:00:00Z",
+            )
+            .unwrap();
+            version.thresholds.activation = 0.5;
+            version.thresholds.release = 0.4;
+            version.state = LifecycleState::Active;
+            Ok(vec![label_inference::LoadedModel::load(bundle, &version).unwrap()])
+        };
+        let one = replay(&pair, load().unwrap()).unwrap();
+        assert!(one[0].times_ms.len() > 250 && !one[0].detections.is_empty(), "the trace has decisions and detections: {} decisions, {} detections, top {:?}, rejections {:?}", one[0].times_ms.len(), one[0].detections.len(), one[0].scores.iter().copied().fold(0.0, f64::max), one[0].rejections);
+        let parts = replay_in_parts_of(&pair, &load, 3_000_000_000, 8, 12_000_000_000).unwrap();
+        assert_eq!(one, parts);
+    }
+
+    /// The parallel replay against the one pass on real recordings with the app's active models: `LABELLING_E2E_MODEL_LAB`
+    /// (the app's model-lab folder) and `LABELLING_E2E_SOURCES` (recording folders, separated by `;`). They must be equal.
+    #[test]
+    #[ignore = "one-off: set LABELLING_E2E_MODEL_LAB and LABELLING_E2E_SOURCES"]
+    fn the_parts_replay_exactly_what_one_pass_does() {
+        let dir = PathBuf::from(std::env::var("LABELLING_E2E_MODEL_LAB").unwrap());
+        let registry = model_lab_core::load_registry_file(&dir.join("registry-v2.json")).unwrap().unwrap();
+        let load = || {
+            let (models, failures) = label_inference::load_active_models(&registry, &dir);
+            assert!(failures.is_empty(), "{failures:?}");
+            Ok(models)
+        };
+        for source in std::env::var("LABELLING_E2E_SOURCES").unwrap().split(';') {
+            let pair = pair_at(&PathBuf::from(source)).unwrap();
+            let started = std::time::Instant::now();
+            let one = replay(&pair, load().unwrap()).unwrap();
+            let one_s = started.elapsed().as_secs_f64();
+            let started = std::time::Instant::now();
+            let parts = replay_in_parts(&pair, &load).unwrap();
+            let parts_s = started.elapsed().as_secs_f64();
+            // Many short parts too: more boundaries for a detection or a gap to fall across.
+            assert_eq!(one, replay_in_parts_of(&pair, &load, 20_000_000_000, 64, PART_WARM_UP_NS).unwrap(), "{source} in 20 s parts");
+            for (a, b) in one.iter().zip(&parts) {
+                assert_eq!(a.times_ms.len(), b.times_ms.len(), "{}: decisions", a.label);
+                assert_eq!(a.detections, b.detections, "{}: detections", a.label);
+                assert_eq!(a.rejections, b.rejections, "{}: rejections", a.label);
+            }
+            assert_eq!(one, parts, "{source}");
+            println!(
+                "{source}: one pass {one_s:.1} s, in parts {parts_s:.1} s; {} decisions, {} detections",
+                one[0].times_ms.len(),
+                one.iter().map(|m| m.detections.len()).sum::<usize>()
+            );
         }
     }
 
