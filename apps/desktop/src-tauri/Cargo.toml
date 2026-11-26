@@ -38,6 +38,10 @@ tauri-plugin-global-shortcut = "~2.3"
 
 # Moving old exported copies to the Trash (`export_copies::move_to_trash`) and the strings for the keep-awake assertion
 # (`keep_awake`); already in the build through Tauri.
+# Stopping the trainer's whole process group when a training run is cancelled (`label_training::stop_trainer`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Lifting the app's own pointer above the menu bar, the Dock and every other window (`own_pointer`).
 objc2 = "0.6.4"

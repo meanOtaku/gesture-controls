@@ -70,14 +70,17 @@ describe("TrainPanel", () => {
     });
   });
 
-  it("shows the dataset group beside each training recording", async () => {
+  it("lists the training recordings folded by group, each group chosen or left out at once", async () => {
     setup();
     choose("snap");
-    const recordings = screen.getByRole("list", { name: "Recordings to use" });
-    const rows = within(recordings).getAllByRole("listitem");
-    expect(within(rows[0]).getByLabelText("Dataset group: New camera labels")).toHaveTextContent("Group: New camera labels");
-    expect(within(rows[1]).getByLabelText("Dataset group: Ungrouped")).toHaveTextContent("Group: Ungrouped");
-    expect(within(rows[0]).getByRole("checkbox")).toBeChecked();
+    const grouped = screen.getByRole("group", { name: "Recordings in New camera labels" });
+    const loose = screen.getByRole("group", { name: "Recordings in In no group" });
+    expect(grouped).not.toHaveAttribute("open");
+    expect(grouped).toHaveTextContent(/1 of 1 chosen/);
+    expect(within(grouped).getByRole("checkbox", { name: /^Use .*\.csv$/ })).toBeChecked();
+    fireEvent.click(within(grouped).getByRole("checkbox", { name: "Use every recording in New camera labels" }));
+    await waitFor(() => expect(grouped).toHaveTextContent(/0 of 1 chosen/));
+    expect(loose).toHaveTextContent(/of \d+ chosen/);
   });
 
   it("does not rebuild the recording list for training log updates", async () => {

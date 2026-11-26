@@ -3547,6 +3547,7 @@ dependencies = [
  "head-tracking",
  "interaction-engine",
  "label-inference",
+ "libc",
  "model-lab-core",
  "native-head-tracking",
  "objc2",

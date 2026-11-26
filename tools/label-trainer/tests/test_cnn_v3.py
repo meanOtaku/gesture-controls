@@ -14,6 +14,8 @@ def motion_only(folder, name, seed, rename=None):
     path = write_pulse_recording(folder, name, seed=seed, motion=True, motion_hz=100, every_s=5.0)
     lines = path.read_text().splitlines()
     kept = [lines[0], lines[1]] + [line for line in lines[2:] if line.split(",")[2] == ""]
+    # No orientation either, as OpenWatch has none: the quaternion columns blank.
+    kept = kept[:2] + [",".join(f[:11] + ["", "", "", ""] + f[15:]) for f in (line.split(",") for line in kept[2:])]
     for old, new in (rename or {}).items():
         kept = [line[: -len(old)] + new if line.endswith("," + old) else line for line in kept]
     path.write_text("\n".join(kept) + "\n")
@@ -87,3 +89,50 @@ def test_a_v3_run_writes_a_model_for_each_gesture_that_the_file_alone_scores_the
         assert manifest["provenance"]["merged"] == {"pinch": ["ow_pinch"]}
         file = json.loads((bundle / "model.cnn").read_bytes())
         assert (file["version"], file["gate"], file["outputs"]) == (2, {"branch": 2, "channel": 10}, ["nothing", "pinch", "fist"])
+
+
+def test_examples_kept_on_disk_are_the_ones_kept_in_memory(tmp_path):
+    spec = lt.parse_spec(v3_spec(tmp_path))
+    recordings = lt.load_spec_recordings(spec)
+    in_memory = lt.rotated_copies(spec, recordings, lt.examples(spec, recordings, spec.train))
+    rows = lt.ExampleRows(len(spec.feature_names), tmp_path / "store" / "train.f32")
+    lt.examples(spec, recordings, spec.train, rows)
+    before = rows.labels()
+    lt.rotated_copies(spec, recordings, None, rows=rows)
+    on_disk = rows.finish()
+    assert isinstance(on_disk.x, np.memmap) and on_disk.x.dtype == np.float32
+    np.testing.assert_array_equal(np.asarray(on_disk.x), in_memory.x)
+    np.testing.assert_array_equal(on_disk.y, in_memory.y)
+    assert on_disk.groups.tolist() == in_memory.groups.tolist() and on_disk.kinds == in_memory.kinds
+    np.testing.assert_array_equal(on_disk.decisions, in_memory.decisions)
+    assert before.y.shape[0] < on_disk.y.shape[0], "the rotated copies were added"
+
+
+def test_a_v3_network_trains_on_the_rows_it_is_given_reading_only_those(tmp_path, monkeypatch):
+    monkeypatch.setattr(cnn_v3, "MEMBERS", 1)
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 1, (300, 11 * 150)).astype(np.float32)
+    x.reshape(300, 11, 150)[:, 10] = 1.0
+    path = tmp_path / "x.f32"
+    x.tofile(path)
+    mapped = np.memmap(path, dtype=np.float32, mode="r", shape=x.shape)
+    y = rng.integers(0, 3, 300)
+    read = []
+    original = cnn_v3._train
+
+    def spy(net, x, y, rng, epochs, rows=None):
+        read.append(None if rows is None else np.asarray(rows))
+        return original(net, x, y, rng, epochs, rows)
+
+    monkeypatch.setattr(cnn_v3, "_train", spy)
+    model = cnn_v3.fit(mapped, y, 1, ("a", "b"), epochs=1, rows=np.arange(0, 300, 2))
+    assert read[0].tolist() == list(range(0, 300, 2))
+    p = model.predict_proba(mapped)
+    np.testing.assert_allclose(cnn_v3.predict(cnn_v3.to_bytes(model), mapped), p, atol=cnn_v3.PARITY_TOLERANCE)
+
+
+def test_a_v3_run_leaves_no_examples_on_disk(tmp_path, monkeypatch):
+    monkeypatch.setattr(cnn_v3, "MEMBERS", 1)
+    monkeypatch.setattr(cnn, "EPOCHS", 1)
+    lt.run(v3_spec(tmp_path), tmp_path / "run")
+    assert not (tmp_path / "run" / "examples").exists()

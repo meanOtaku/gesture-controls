@@ -7,6 +7,9 @@
 //! - `/sim/detect?risen=snap_fingers,pinch_in&held=pinch_hold`: model detections; `held` replaces what is held
 //!   (leave it out to keep it, give it empty to let go).
 //! - `/status`: the simulator, and whether the app's own pointer is shown and where.
+//! - `/train/plan?request=/path/to/request.json`, `/train/start?request=...`: plan or start a Model Lab training run from
+//!   a `TrainRequest` in a file, as the Train panel would (a model of many gestures is long to pick by hand);
+//!   `/train/status`: the run under way.
 //!
 //! Release builds have none of this: anything on the machine could otherwise move the pointer and click.
 
@@ -41,6 +44,9 @@ fn labels(value: &str) -> Vec<String> {
 fn answer(app: &AppHandle, path: &str) -> (u16, String) {
     let simulator = app.state::<PointerSimulator>();
     let route = path.split('?').next().unwrap_or("");
+    if let Some(answer) = training(app, route, path) {
+        return answer;
+    }
     let result: Result<(), String> = match route {
         "/sim/on" => {
             simulator.start(app);
@@ -76,6 +82,40 @@ fn answer(app: &AppHandle, path: &str) -> (u16, String) {
         })
         .to_string(),
     )
+}
+
+/// The training routes, or None for another path.
+fn training(app: &AppHandle, route: &str, path: &str) -> Option<(u16, String)> {
+    use crate::label_training;
+    let request = || -> Result<label_training::TrainRequest, String> {
+        let file = query(path, "request").ok_or("give request=<path of a TrainRequest JSON file>")?;
+        let text = std::fs::read_to_string(file).map_err(|e| format!("could not read {file}: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| format!("not a TrainRequest: {e}"))
+    };
+    let json = |value: Result<serde_json::Value, String>| match value {
+        Ok(value) => (200, value.to_string()),
+        Err(error) => (400, serde_json::json!({ "error": error }).to_string()),
+    };
+    Some(match route {
+        "/train/plan" => json(request().and_then(|r| {
+            let plan = tauri::async_runtime::block_on(label_training::plan_label_training(app.clone(), r))?;
+            serde_json::to_value(plan).map_err(|e| e.to_string())
+        })),
+        "/train/start" => json(request().and_then(|r| {
+            let run = tauri::async_runtime::block_on(label_training::start_label_training(
+                app.clone(),
+                app.state(),
+                app.state(),
+                r,
+            ))?;
+            Ok(serde_json::json!({ "runId": run }))
+        })),
+        "/train/status" => json(
+            serde_json::to_value(label_training::get_label_training_status(app.state()))
+                .map_err(|e| e.to_string()),
+        ),
+        _ => return None,
+    })
 }
 
 pub fn spawn(app: AppHandle) {

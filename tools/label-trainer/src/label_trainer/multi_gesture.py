@@ -19,14 +19,18 @@ matrices (`confusion`):
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from . import cnn_input, cnn_v2, cnn_v3, ppg_onset
+from . import cnn, cnn_input, cnn_v2, cnn_v3, ppg_onset
 from . import label_train as lt
+
+
+RANGE_SAMPLE = 50_000
 
 
 def for_gesture(spec: lt.Spec, gesture: str) -> lt.Spec:
@@ -52,8 +56,14 @@ def network(spec: lt.Spec):
     return cnn_v3 if spec.cnn_v3 else cnn_v2
 
 
-def fit(spec: lt.Spec, x: np.ndarray, y: np.ndarray):
-    return cnn_v3.fit(x, y, spec.seed, spec.classes) if spec.cnn_v3 else cnn_v2.fit(x, y, spec.seed, classes=spec.classes)
+def fit(spec: lt.Spec, x: np.ndarray, y: np.ndarray, rows: np.ndarray | None = None):
+    """The network on the rows `rows` of `x` and `y` (all when None). The v3 CNN reads only those rows, so `x` can be its
+    examples on disk; v2's are in memory."""
+    if spec.cnn_v3:
+        return cnn_v3.fit(x, y, spec.seed, spec.classes, rows=rows)
+    if rows is not None:
+        x, y = x[rows], y[rows]
+    return cnn_v2.fit(x, y, spec.seed, classes=spec.classes)
 
 
 def all_timelines(spec: lt.Spec, recording, scores) -> tuple[np.ndarray, np.ndarray] | None:
@@ -101,7 +111,8 @@ def fold_thresholds(spec: lt.Spec, train: lt.Examples, recordings, say) -> dict[
         kept = train.y[~test]
         if any(int((kept == i).sum()) < lt.MIN_POSITIVE_TRAIN for i in range(len(spec.classes) + 1)):
             continue
-        model = fit(spec, train.x[~test], kept)
+        cnn.task(f"Cut-off model {k + 1} of {folds}")
+        model = fit(spec, train.x, train.y, np.flatnonzero(~test))
         for group in (g for g in groups if fold_of[g] == k):
             scored = all_timelines(spec, recordings[group], model.predict_proba)
             if scored is not None:
@@ -168,26 +179,42 @@ def run_multi(spec: lt.Spec, out: Path) -> dict[str, Any]:
     """`label_train.run` for a multi-gesture spec: trains the network once and writes, for each gesture, what a one-gesture
     run writes (under `gestures/<label>/`), and the confusion matrices. Returns the result (also `result.json`)."""
     result: dict[str, Any] = {"outcome": "failed", "message": ""}
+    # The v3 CNN's examples are kept on disk while it trains (`label_train.ExampleRows`), and deleted when it is done.
+    store = out / "examples"
     try:
         say = lambda line: print(line, flush=True)  # noqa: E731
         recordings = lt.load_spec_recordings(spec)
         lt.check_labels(spec, recordings)
-        train = lt.examples(spec, recordings, spec.train)
-        held_out = lt.examples(spec, recordings, spec.evaluation)
+        width = len(spec.feature_names)
+        if spec.cnn_v3:
+            train_rows = lt.ExampleRows(width, store / "train.f32")
+            held_rows = lt.ExampleRows(width, store / "held-out.f32")
+            lt.examples(spec, recordings, spec.train, train_rows)
+            lt.examples(spec, recordings, spec.evaluation, held_rows)
+            train, held_out = train_rows.labels(), held_rows.finish()
+        else:
+            train = lt.examples(spec, recordings, spec.train)
+            held_out = lt.examples(spec, recordings, spec.evaluation)
         check_enough(spec, train, held_out)
         spec = replace(spec, gate_min_jerk=None if spec.cnn_v3 else lt.gate_level(spec, recordings))
         if spec.gate_min_jerk is not None:
             say(f"Peak gate: a decision may fire only after an accelerometer jerk of {spec.gate_min_jerk:.0f} m/s^3 in the last "
                 f"{cnn_input.GATE_WINDOW_MS} ms (90% of the training gesture moments have one)")
-        train = lt.overlay_copies(spec, recordings, train, say)
         if spec.cnn_v3:
-            train = lt.rotated_copies(spec, recordings, train, say)
+            lt.overlay_copies(spec, recordings, None, say, rows=train_rows)
+            lt.rotated_copies(spec, recordings, None, say, rows=train_rows)
+            train = train_rows.finish()
+            say(f"Kept {train.y.shape[0]} training moments ({train.x.nbytes / 1e9:.1f} GB) on disk while it trains")
+        else:
+            train = lt.overlay_copies(spec, recordings, train, say)
         counts = ", ".join(f"{int((train.y == i).sum())} starts of {g}" for i, g in enumerate(spec.classes, 1))
         which = "v3" if spec.cnn_v3 else "v2"
         say(f"Training one {which} CNN for {len(spec.classes)} gestures on {lt.cnn_device()}: {train.y.shape[0]} moments ({counts}) "
             f"from {len(spec.train)} recordings")
+        cnn.task("Training the model")
         model = fit(spec, train.x, train.y)
         chosen = fold_thresholds(spec, train, recordings, say)
+        cnn.task(None)
         thresholds = {g: chosen[g][0] for g in spec.classes}
         probability = model.predict_proba(held_out.x)
         net = network(spec)
@@ -197,6 +224,11 @@ def run_multi(spec: lt.Spec, out: Path) -> dict[str, Any]:
         if parity > net.PARITY_TOLERANCE:
             raise lt.TrainingRefused(f"the exported model differs from the trained one by {parity:.2e} (the limit is "
                                      f"{net.PARITY_TOLERANCE}), so it is not shipped")
+        # The inputs' usual range, in each bundle (`label_train.training_range`): for the v3 CNN from a random sample of
+        # RANGE_SAMPLE training moments, read once from disk rather than every moment for every gesture.
+        usual_x = train.x
+        if spec.cnn_v3 and train.y.shape[0] > RANGE_SAMPLE:
+            usual_x = np.asarray(train.x[np.sort(np.random.default_rng(spec.seed).choice(train.y.shape[0], RANGE_SAMPLE, replace=False))])
         say("Replaying the held-out recordings as the runtime would, for each gesture")
         evaluation = []
         for rid in sorted(spec.evaluation):
@@ -212,7 +244,9 @@ def run_multi(spec: lt.Spec, out: Path) -> dict[str, Any]:
             metrics = lt.evaluate(probability[:, i], truth, thresholds[gesture], chosen[gesture][1])
             if chosen[gesture][2] is not None:
                 metrics["crossCheckEvents"] = chosen[gesture][2]
-            metrics["events"] = lt.replay(one, _Output(model.predict_proba, i), recordings, thresholds[gesture])
+            # Each held-out recording is already scored for every output (`evaluation`): read this one's, not score it again.
+            scored = {rid: (times, p[:, i]) for rid, _, times, p in evaluation}
+            metrics["events"] = lt.replay(one, _Output(model.predict_proba, i), recordings, thresholds[gesture], scored)
             metrics["steadyStarts"] = spec.steady_starts
             metrics["gestures"] = list(spec.classes)
             folder = out / "gestures" / gesture
@@ -220,7 +254,7 @@ def run_multi(spec: lt.Spec, out: Path) -> dict[str, Any]:
             (folder / "evaluation.json").write_text(json.dumps(metrics, indent=2) + "\n")
             (folder / "parity.json").write_text(json.dumps({"maxAbsDifference": parity, "tolerance": net.PARITY_TOLERANCE,
                                                            "windows": int(held_out.y.shape[0])}, indent=2) + "\n")
-            sha = lt.write_bundle(one, folder, model_bytes, metrics, train.x)
+            sha = lt.write_bundle(one, folder, model_bytes, metrics, usual_x)
             inspection = {
                 "version": 2, "kind": "cnn", "backend": spec.backend, "target": gesture,
                 "inputCount": len(spec.feature_names), "trees": 0, "sources": list(spec.sources), "trigger": spec.trigger,
@@ -249,5 +283,7 @@ def run_multi(spec: lt.Spec, out: Path) -> dict[str, Any]:
         result["message"] = str(refusal)
     except Exception as error:  # noqa: BLE001 - any failure must be reported, not crash without a result
         result["message"] = f"{type(error).__name__}: {error}"
+    finally:
+        shutil.rmtree(store, ignore_errors=True)
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     return result

@@ -897,6 +897,8 @@ fn emit(app: &AppHandle, event: &TrainingEvent) {
 struct ActiveJob {
     run_id: String,
     label: String,
+    /// When it started (UTC, RFC 3339), so a view opened later can say how long it has run.
+    started_at: String,
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -919,6 +921,7 @@ pub struct TrainingStatusView {
 pub struct RunningView {
     pub run_id: String,
     pub label: String,
+    pub started_at: String,
 }
 
 pub(crate) fn runs_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -1223,7 +1226,29 @@ fn trainer_command(backend: &str) -> Command {
         command.args(["--extra", "cnn"]);
     }
     command.arg("label-classifier-train");
+    in_own_group(&mut command);
     command
+}
+
+/// Puts what `command` starts in a process group of its own: `uv` starts the trainer as a child of its own, so stopping
+/// `uv` alone (as `kill_on_drop` and `Child::start_kill` do) left the trainer running after a cancel. `stop_trainer`
+/// stops the whole group.
+fn in_own_group(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+}
+
+/// Stops the trainer `child` started (`trainer_command`): its whole process group, `uv` and the Python trainer under it.
+async fn stop_trainer(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+        // SAFETY: killpg only sends a signal; the group is the one `trainer_command` made for this child.
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
 }
 
 /// How well the recordings separate the gesture's starts from the rest when the labels are moved to each of a range of
@@ -1627,6 +1652,7 @@ pub async fn start_label_training(
         *active = Some(ActiveJob {
             run_id: run_id.clone(),
             label: checked.target.to_string(),
+            started_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             cancel: Some(cancel_tx),
         });
     }
@@ -1656,8 +1682,7 @@ pub async fn start_label_training(
                 Err(error) => Err(format!("could not wait for the trainer: {error}")),
             },
             _ = cancel_rx => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
+                stop_trainer(&mut child).await;
                 Err("cancelled".to_string())
             }
         };
@@ -1980,6 +2005,7 @@ pub fn get_label_training_status(runtime: State<'_, LabelTrainingRuntime>) -> Tr
         active.as_ref().map(|job| RunningView {
             run_id: job.run_id.clone(),
             label: job.label.clone(),
+            started_at: job.started_at.clone(),
         })
     });
     let last = runtime.last.lock().ok().and_then(|last| {
@@ -2785,6 +2811,38 @@ mod tests {
         assert!(refused(|r| r.excludes = vec!["fist".into()]).contains("left out"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_the_trainer_stops_what_its_launcher_started_too() {
+        // A launcher like `uv`: it starts a long child of its own and waits for it.
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(format!("sleep 60 & echo $! > '{}'; wait", pid_file.display()));
+        in_own_group(&mut command);
+        let mut child = command.spawn().unwrap();
+        let mut grandchild = None;
+        for _ in 0..100 {
+            if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<i32>().ok()) {
+                grandchild = Some(pid);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let grandchild = grandchild.expect("the launcher started its child");
+        stop_trainer(&mut child).await;
+        let mut gone = false;
+        for _ in 0..100 {
+            // SAFETY: signal 0 only asks whether the process is there.
+            if unsafe { libc::kill(grandchild, 0) } != 0 {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(gone, "the launcher's child must stop with it");
+    }
+
     #[test]
     fn a_v3_request_learns_many_gestures_and_merges_labels_into_one() {
         let data: Vec<DatasetSummary> = ["s1", "s2", "s3"]
@@ -2817,6 +2875,7 @@ mod tests {
         assert_eq!(spec["backend"], CNN_V3_BACKEND);
         assert_eq!(spec["merge"], serde_json::json!({"pinch": ["ow_pinch"]}));
         assert!(TRAINED_BACKENDS.contains(&CNN_V3_BACKEND), "or the start-up purge deletes its models");
+        assert!(trainer_backend(CNN_V3_BACKEND).is_some(), "or no run of it can begin");
         assert_eq!(trained_contract(CNN_V3_BACKEND), Some(label_inference::cnn_v3_contract()));
 
         let refused = |edit: fn(&mut TrainRequest)| {

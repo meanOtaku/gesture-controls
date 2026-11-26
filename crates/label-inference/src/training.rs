@@ -557,7 +557,7 @@ pub fn monitor_only_run<P: Persist>(
 pub fn trainer_backend(name: &str) -> Option<TrainerBackend> {
     match name {
         "ppg-onset-trees" => Some(TrainerBackend::ScikitLearn),
-        "ppg-imu-cnn" | "ppg-imu-cnn-v2" => Some(TrainerBackend::PyTorch),
+        "ppg-imu-cnn" | "ppg-imu-cnn-v2" | "ppg-imu-cnn-v3" => Some(TrainerBackend::PyTorch),
         _ => None,
     }
 }

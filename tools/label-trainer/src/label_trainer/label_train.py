@@ -467,6 +467,19 @@ def load_spec_recordings(spec: Spec) -> dict[str, Recording]:
     }
 
 
+def compact(spec: Spec, x: np.ndarray) -> np.ndarray:
+    """Examples as they are kept: single precision for the v3 CNN (as the network reads them, so nothing is lost), as they
+    are for the others."""
+    return x.astype(np.float32) if spec.cnn_v3 else x
+
+
+def _task(name: str | None) -> None:
+    """Names what the CNN trains next in its progress lines (`cnn.task`)."""
+    from . import cnn
+
+    cnn.task(name)
+
+
 def decision_times(spec: Spec, recording: Recording) -> np.ndarray:
     """Where the model decides in a recording: at each pulse sample, as live; for the v3 CNN, a recording with no pulse
     on a 25 Hz grid of its motion (`cnn_input.v3_decisions`)."""
@@ -484,8 +497,12 @@ def pulse_of(recording: Recording) -> tuple[np.ndarray, np.ndarray]:
 
 
 def motion_of(recording: Recording) -> tuple[np.ndarray, np.ndarray]:
-    """The recording's real motion samples: their timestamps and (accelerometer x/y/z, gyroscope x/y/z)."""
+    """The recording's real motion samples: their timestamps and (accelerometer x/y/z, gyroscope x/y/z). A motion row is one
+    with the watch's orientation; in a recording with none at all (another dataset's, such as OpenWatch), every row that
+    is not a pulse sample."""
     rows = recording.orient_observed if recording.orient_observed is not None else np.ones(len(recording.timestamps_ns), dtype=bool)
+    if not rows.any() and recording.ppg_observed is not None:
+        rows = ~recording.ppg_observed
     values = np.stack([recording.channels[c][rows] for c in imu_onset.AXES], axis=1)
     return recording.timestamps_ns[rows].astype(np.int64), values
 
@@ -542,6 +559,56 @@ class Examples:
     decisions: np.ndarray
 
 
+class ExampleRows:
+    """Examples gathered recording by recording, then made into `Examples` (`finish`). In memory; or, with `path`, each
+    recording's inputs appended to that file in single precision as they are made, so only one recording's are in memory
+    at a time, and `finish` gives them as a read-only memory map of the file: the v3 CNN's examples, from many recordings
+    and copies of them, are larger than a 16 GB Mac's memory. Training reads only the rows it uses (`cnn_v3.fit`)."""
+
+    def __init__(self, width: int, path: Path | None = None, start: Examples | None = None):
+        self.width, self.path = width, path
+        self.xs: list[np.ndarray] = [] if start is None else [start.x]
+        self.ys = [] if start is None else [start.y]
+        self.groups: list[np.ndarray] = [] if start is None else [np.asarray(start.groups)]
+        self.kinds: list[str] = [] if start is None else list(start.kinds)
+        self.decisions = [] if start is None else [start.decisions]
+        self.rows = 0
+        self.file = None
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.file = open(path, "wb")
+
+    def add(self, rid: str, x: np.ndarray, y: np.ndarray, kinds: list[str], decisions: np.ndarray) -> None:
+        if self.file is not None:
+            self.file.write(np.ascontiguousarray(x, dtype=np.float32).tobytes())
+        else:
+            self.xs.append(x)
+        self.rows += len(y)
+        self.ys.append(y); self.groups.append(np.array([rid] * len(y))); self.kinds += kinds; self.decisions.append(decisions)
+
+    def _rest(self) -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray]:
+        y = np.concatenate(self.ys) if self.ys else np.zeros(0, dtype=np.int64)
+        groups = np.concatenate(self.groups) if self.groups else np.zeros(0, dtype=object)
+        decisions = np.concatenate(self.decisions) if self.decisions else np.zeros(0, dtype=np.int64)
+        return y, groups, list(self.kinds), decisions
+
+    def labels(self) -> Examples:
+        """What is gathered so far, without its inputs (for the checks that read only the labels)."""
+        y, groups, kinds, decisions = self._rest()
+        return Examples(np.zeros((len(y), 0), dtype=np.float32), y, groups, kinds, decisions)
+
+    def finish(self) -> Examples:
+        y, groups, kinds, decisions = self._rest()
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+            x = (np.memmap(self.path, dtype=np.float32, mode="r", shape=(len(y), self.width)) if len(y)
+                 else np.zeros((0, self.width), dtype=np.float32))
+        else:
+            x = np.concatenate(self.xs) if self.xs else np.zeros((0, self.width))
+        return Examples(x, y, groups, kinds, decisions)
+
+
 def cnn_examples(spec: Spec, recording: Recording) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """The CNN's decisions in a recording: every pulse sample (`decision_times`), labelled by `cnn.labels` (those it leaves
     out dropped)."""
@@ -564,19 +631,24 @@ def cnn_examples(spec: Spec, recording: Recording) -> tuple[np.ndarray, np.ndarr
     return ts[keep], y[keep], ["start" if v >= 1 else "other" for v in y[keep].tolist()]
 
 
-def examples(spec: Spec, recordings: dict[str, Recording], ids: list[str]) -> Examples:
+def examples(spec: Spec, recordings: dict[str, Recording], ids: list[str], rows: ExampleRows | None = None) -> Examples | None:
     """The decisions each recording gives (`ppg_onset.sample_decisions`, or for the CNN `cnn_examples`) and their features;
-    one without features (a gap or too little history before it) is left out, as the runtime would not score it."""
-    xs, ys, groups, kinds, decisions = [], [], [], [], []
-    for rid in ids:
+    one without features (a gap or too little history before it) is left out, as the runtime would not score it. Given
+    `rows`, they are added to it (and None returned) instead."""
+    own = rows is None
+    rows = rows if rows is not None else ExampleRows(len(spec.feature_names))
+    for number, rid in enumerate(ids, 1):
+        if spec.cnn:
+            from . import cnn
+
+            print(f"{cnn.PROGRESS}Reading the recordings' moments: {number} of {len(ids)}", flush=True)
         if spec.cnn:
             d, y, k = cnn_examples(spec, recordings[rid])
             x = inputs(spec, recordings[rid], d)
             ok = np.isfinite(x).all(axis=1) & spec.decided(rid, d)
             if spec.steady_starts:
                 ok &= still_mask(recordings[rid], d, spec.decision_delay_ms)
-            xs.append(x[ok]); ys.append(y[ok]); groups += [rid] * int(ok.sum())
-            kinds += [kind for kind, keep in zip(k, ok.tolist()) if keep]; decisions.append(d[ok])
+            rows.add(rid, compact(spec, x[ok]), y[ok], [kind for kind, keep in zip(k, ok.tolist()) if keep], d[ok])
             continue
         recording = recordings[rid]
         ts, values = pulse_of(recording)
@@ -590,13 +662,8 @@ def examples(spec: Spec, recordings: dict[str, Recording], ids: list[str]) -> Ex
         ok = np.isfinite(x).all(axis=1) & spec.decided(rid, d)
         if spec.steady_starts:
             ok &= still_mask(recording, d)
-        xs.append(x[ok]); ys.append(y[ok]); groups += [rid] * int(ok.sum())
-        kinds += [kind for kind, keep in zip(k, ok.tolist()) if keep]; decisions.append(d[ok])
-    width = len(spec.feature_names)
-    return Examples(
-        np.concatenate(xs) if xs else np.zeros((0, width)), np.concatenate(ys) if ys else np.zeros(0, dtype=np.int64),
-        np.array(groups), kinds, np.concatenate(decisions) if decisions else np.zeros(0, dtype=np.int64),
-    )
+        rows.add(rid, x[ok], y[ok], [kind for kind, keep in zip(k, ok.tolist()) if keep], d[ok])
+    return rows.finish() if own else None
 
 
 def gate_level(spec: Spec, recordings: dict[str, Recording]) -> float | None:
@@ -630,17 +697,20 @@ def _overlaid(recording: Recording, noise: list[Recording], rng: np.random.Gener
     return replace(recording, channels=channels)
 
 
-def overlay_copies(spec: Spec, recordings: dict[str, Recording], train: Examples, say=lambda _: None) -> Examples:
+def overlay_copies(spec: Spec, recordings: dict[str, Recording], train: Examples | None, say=lambda _: None,
+                   rows: ExampleRows | None = None) -> Examples | None:
     """The v2 CNN's training examples with OVERLAY_COPIES noise-overlay copies of each training recording that has a start
     of the target. The motion comes from the training recordings labelled everyday_noise only (never a held-out one). A
-    copy's examples belong to its recording (`groups`), so a fold that leaves a recording out leaves its copies out."""
+    copy's examples belong to its recording (`groups`), so a fold that leaves a recording out leaves its copies out. Given
+    `rows` (with `train` already in them), the copies are added to it and None returned."""
+    own = rows is None
     noise = [recordings[rid] for rid in spec.train if "everyday_noise" in set(recordings[rid].raw_labels.tolist())
              and not any(label in spec.gestures for _, _, label in ppg_onset.holds(recordings[rid].timestamps_ns, recordings[rid].raw_labels))]
     if not noise:
         say("No everyday-noise recording to train on, so no noise-overlay copies")
-        return train
+        return train if own else None
     rng = np.random.default_rng(spec.seed)
-    xs, ys, groups, kinds, decisions = [train.x], [train.y], [train.groups], list(train.kinds), [train.decisions]
+    rows = rows if rows is not None else ExampleRows(len(spec.feature_names), start=train)
     copies = 0
     for rid in spec.train:
         recording = recordings[rid]
@@ -655,11 +725,10 @@ def overlay_copies(spec: Spec, recordings: dict[str, Recording], train: Examples
             d, y, k = cnn_examples(spec, copy)
             x = inputs(spec, copy, d)
             ok = np.isfinite(x).all(axis=1) & spec.decided(rid, d)
-            xs.append(x[ok]); ys.append(y[ok]); groups.append(np.array([rid] * int(ok.sum())))
-            kinds += [kind for kind, keep in zip(k, ok.tolist()) if keep]; decisions.append(d[ok])
+            rows.add(rid, compact(spec, x[ok]), y[ok], [kind for kind, keep in zip(k, ok.tolist()) if keep], d[ok])
             copies += 1
     say(f"Added {copies} noise-overlay copies of the training gesture recordings, with motion from {len(noise)} everyday-noise recordings")
-    return Examples(np.concatenate(xs), np.concatenate(ys), np.concatenate(groups), kinds, np.concatenate(decisions))
+    return rows.finish() if own else None
 
 
 ROTATION_DEGREES = 20
@@ -681,11 +750,14 @@ def _rotated(recording: Recording, rng: np.random.Generator) -> Recording:
     return replace(recording, channels=channels)
 
 
-def rotated_copies(spec: Spec, recordings: dict[str, Recording], train: Examples, say=lambda _: None) -> Examples:
+def rotated_copies(spec: Spec, recordings: dict[str, Recording], train: Examples | None, say=lambda _: None,
+                   rows: ExampleRows | None = None) -> Examples | None:
     """The v3 CNN's training examples with one rotated copy (`_rotated`) of each training recording that has no pulse
-    (another dataset's, recorded on another watch). A copy's examples belong to its recording (`groups`)."""
+    (another dataset's, recorded on another watch). A copy's examples belong to its recording (`groups`). Given `rows`
+    (with `train` already in them), the copies are added to it and None returned."""
+    own = rows is None
     rng = np.random.default_rng(spec.seed + 1)
-    xs, ys, groups, kinds, decisions = [train.x], [train.y], [train.groups], list(train.kinds), [train.decisions]
+    rows = rows if rows is not None else ExampleRows(len(spec.feature_names), start=train)
     copies = 0
     for rid in spec.train:
         if len(pulse_of(recordings[rid])[0]):
@@ -694,12 +766,11 @@ def rotated_copies(spec: Spec, recordings: dict[str, Recording], train: Examples
         d, y, k = cnn_examples(spec, copy)
         x = inputs(spec, copy, d)
         ok = np.isfinite(x).all(axis=1) & spec.decided(rid, d)
-        xs.append(x[ok]); ys.append(y[ok]); groups.append(np.array([rid] * int(ok.sum())))
-        kinds += [kind for kind, keep in zip(k, ok.tolist()) if keep]; decisions.append(d[ok])
+        rows.add(rid, compact(spec, x[ok]), y[ok], [kind for kind, keep in zip(k, ok.tolist()) if keep], d[ok])
         copies += 1
     if copies:
         say(f"Added a rotated copy of each of the {copies} training recordings with no pulse")
-    return Examples(np.concatenate(xs), np.concatenate(ys), np.concatenate(groups), kinds, np.concatenate(decisions))
+    return rows.finish() if own else None
 
 
 def check_enough(train: Examples, held_out: Examples, steady_starts: bool = False) -> None:
@@ -862,6 +933,7 @@ def out_of_fold_threshold(spec: Spec, train: Examples, recordings: dict[str, Rec
         test = fold == k
         if int(train.y[~test].sum()) < MIN_POSITIVE_TRAIN or int((train.y[~test] == 0).sum()) < MIN_POSITIVE_TRAIN:
             continue
+        _task(f"Cut-off model {k + 1} of {folds}")
         model = fit(train.x[~test], train.y[~test], spec.seed, backend=spec.backend, groups=train.groups[~test], stages=spec.stages,
                     start=start_bytes(spec))
         if spec.hard_negatives:
@@ -1154,13 +1226,16 @@ def started_from_metrics(spec: Spec, recordings: dict[str, Recording], held_out:
             "events": replay(as_it_runs, saved, recordings, start.threshold)}
 
 
-def replay(spec: Spec, model, recordings: dict[str, Recording], threshold: float) -> dict[str, Any]:
+def replay(spec: Spec, model, recordings: dict[str, Recording], threshold: float,
+           timelines: dict[str, tuple[np.ndarray, np.ndarray]] | None = None) -> dict[str, Any]:
     """The model as a detector over each held-out recording, as the runtime runs it: scored at every PPG sample, through the
-    runtime's detection rule (see `detections`)."""
+    runtime's detection rule (see `detections`). `timelines` gives recordings already scored (`timeline`'s answer, as a
+    multi-gesture run has them for every output), so they are not scored again."""
     policy = policy_for(threshold, spec.trigger)
     per_recording = []
     for rid in sorted(spec.evaluation):
-        scored = timeline(spec, recordings[rid], lambda x: model.predict_proba(x)[:, 1])
+        scored = (timelines[rid] if timelines is not None and rid in timelines
+                  else timeline(spec, recordings[rid], lambda x: model.predict_proba(x)[:, 1]))
         if scored is not None:
             per_recording.append((rid, detections(spec, recordings[rid], *scored, policy)))
     return {**cohort(spec, per_recording), "policy": {"activation": policy.activation, "release": policy.release,
@@ -1431,6 +1506,7 @@ def run(raw_spec: dict[str, Any], out: Path) -> dict[str, Any]:
 
             say(f"Continuing from {spec.start_from.name}: {cnn_v2.CONTINUE_EPOCHS} passes at {cnn_v2.CONTINUE_LEARNING_RATE_SCALE:g} of the"
                 " learning rate, on every training recording (its own and the new ones together, so it keeps what it learnt)")
+        _task("Training the model")
         model = fit(train.x, train.y, spec.seed, backend=spec.backend, groups=train.groups, stages=spec.stages, start=start_bytes(spec))
         model, mined = reinforce(spec, model, train, recordings, spec.train)
         if spec.hard_negatives:

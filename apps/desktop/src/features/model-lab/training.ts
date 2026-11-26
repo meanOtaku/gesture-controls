@@ -393,7 +393,7 @@ export type TrainingEvent =
       confusion?: Confusion | null };
 
 export interface TrainingStatus {
-  running: { runId: string; label: string } | null;
+  running: { runId: string; label: string; startedAt?: string } | null;
   last: TrainingEvent | null;
 }
 
@@ -510,7 +510,14 @@ export function recordingsWithLabel(datasets: DatasetSummary[], ids: string[], l
 
 export const MAX_LOG_LINES = 200;
 
+/** How the trainer marks a progress line (`cnn.PROGRESS`): it replaces the progress line before it instead of adding one. */
+export const PROGRESS_PREFIX = "progress: ";
+
+/** A log line as shown: a progress line without its mark. */
+export const shownLogLine = (line: string) => (line.startsWith(PROGRESS_PREFIX) ? `… ${line.slice(PROGRESS_PREFIX.length)}` : line);
+
 export function appendLog(previous: string[], message: string): string[] {
-  const next = [...previous, message];
+  const replaces = message.startsWith(PROGRESS_PREFIX) && previous.at(-1)?.startsWith(PROGRESS_PREFIX);
+  const next = replaces ? [...previous.slice(0, -1), message] : [...previous, message];
   return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next;
 }

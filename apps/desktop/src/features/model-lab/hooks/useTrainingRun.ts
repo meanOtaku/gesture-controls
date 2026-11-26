@@ -10,11 +10,13 @@ export type TrainingFinished = Extract<TrainingEvent, { kind: "finished" }>;
 interface RunState {
   running: string | null;
   runningLabel: string | null;
+  /** When the run under way started (ms since the epoch), when known. */
+  startedAt: number | null;
   log: string[];
   result: TrainingFinished | null;
 }
 
-const EMPTY: RunState = { running: null, runningLabel: null, log: [], result: null };
+const EMPTY: RunState = { running: null, runningLabel: null, startedAt: null, log: [], result: null };
 
 /**
  * One store for the whole app, fed by one listener that stays for the app's life. The Train panel is unmounted when its
@@ -35,18 +37,21 @@ function start() {
   started = true;
   void invoke<TrainingStatus>("get_label_training_status")
     .then((status) => {
-      if (status?.running) set({ running: status.running.runId, runningLabel: status.running.label });
+      if (status?.running) {
+        const at = status.running.startedAt ? Date.parse(status.running.startedAt) : NaN;
+        set({ running: status.running.runId, runningLabel: status.running.label, startedAt: Number.isFinite(at) ? at : null });
+      }
       else if (status?.last?.kind === "finished" && state.result === null && state.running === null) set({ result: status.last });
     })
     .catch(() => undefined);
   void Promise.resolve(
     listen<TrainingEvent>(LABEL_TRAINING_EVENT, ({ payload }) => {
       if (payload.kind === "started") {
-        set({ running: payload.runId, runningLabel: payload.label, log: [], result: null });
+        set({ running: payload.runId, runningLabel: payload.label, startedAt: Date.now(), log: [], result: null });
       } else if (payload.kind === "log") {
         set({ log: appendLog(state.log, payload.message) });
       } else {
-        set({ running: null, runningLabel: null, result: payload });
+        set({ running: null, runningLabel: null, startedAt: null, result: payload });
         if (payload.outcome === "deployable") OperationFeedback.success("Training", `A model for ${payload.label} was added as a draft.`);
         else if (payload.outcome === "monitorOnly") OperationFeedback.success("Training", `A model for ${payload.label} was added as a draft that can only run in Monitor.`);
         else if (payload.outcome === "failed") OperationFeedback.error("Training", payload.message);
@@ -81,5 +86,5 @@ export function useTrainingRun(desktopAvailable: boolean) {
   const current = useSyncExternalStore(subscribe, snapshot, snapshot);
   const reset = useCallback(() => set({ result: null, log: [] }), []);
   const clearResult = useCallback(() => set({ result: null }), []);
-  return { running: current.running, runningLabel: current.runningLabel, log: current.log, result: current.result, reset, clearResult };
+  return { running: current.running, runningLabel: current.runningLabel, startedAt: current.startedAt, log: current.log, result: current.result, reset, clearResult };
 }

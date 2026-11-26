@@ -108,6 +108,37 @@ def _runs_on(where: str) -> bool:
     return _runs[where]
 
 
+# Progress while a CNN trains, for the desktop's training log: after each pass, a line starting PROGRESS that says what
+# is being trained (`task`), which of its networks (`network`), the pass and about how long that network has left. The
+# desktop shows the newest such line in place of the one before, so the log shows training moving without filling up.
+PROGRESS = "progress: "
+_now = {"task": None, "network": 0, "networks": 0}
+
+
+def task(name: str | None) -> None:
+    """Names what the next networks trained are for ("Training the model", "Cut-off model 2 of 5"); None says nothing."""
+    _now["task"] = name
+
+
+def network(number: int, of: int) -> None:
+    _now.update(network=number, networks=of)
+
+
+def passes(epochs: int):
+    """`range(epochs)` for a network's training loop, reporting each pass done (`PROGRESS`)."""
+    import time
+
+    started = time.monotonic()
+    for done in range(epochs):
+        yield done
+        if _now["task"] is None:
+            continue
+        left = (time.monotonic() - started) / (done + 1) * (epochs - done - 1)
+        which = f", network {_now['network']} of {_now['networks']}" if _now["networks"] > 1 else ""
+        eta = f", about {max(1, round(left / 60))} min left for it" if done + 1 < epochs else ""
+        print(f"{PROGRESS}{_now['task']}{which}: pass {done + 1} of {epochs} done{eta}", flush=True)
+
+
 def device() -> str:
     """Where to train and score: `LABEL_TRAINER_DEVICE` when set (a device that fails then fails loudly), else the GPU there
     is if it can run the network (MPS, then CUDA), else the CPU."""
@@ -180,6 +211,7 @@ def fit_stages(stages: list[tuple[np.ndarray, np.ndarray, np.ndarray | None, int
     length = length_of(stages[0][0])
     nets = []
     for member in range(MEMBERS):
+        network(member + 1, MEMBERS)
         member_seed = seed + member
         net, rng = _new_net(member_seed, length), np.random.default_rng(member_seed)
         for x, y, keep, epochs in stages:
@@ -249,7 +281,7 @@ def _train(net, x: np.ndarray, y: np.ndarray, keep: np.ndarray | None, epochs: i
     loss_fn = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(min(MAX_POSITIVE_WEIGHT, (len(y) - positives) / positives), device=where))
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, max(1, epochs * ((len(y) + BATCH - 1) // BATCH)))
     generator = torch.Generator(device=where).manual_seed(int(rng.integers(2**31)))
-    for _ in range(epochs):
+    for _ in passes(epochs):
         net.train()
         order = torch.from_numpy(rng.permutation(len(y))).to(where)
         for b in range(0, len(order), BATCH):

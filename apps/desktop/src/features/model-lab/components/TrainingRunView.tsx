@@ -1,15 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "../../../components/ui/alert";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import type { useTrainingRun } from "../hooks/useTrainingRun";
-import { describeEvents, describeMetrics, thresholdNote, type EventMetrics, type TrainingMetrics } from "../training";
+import { describeEvents, describeMetrics, shownLogLine, thresholdNote, type EventMetrics, type TrainingMetrics } from "../training";
 import { ConfusionMatrices } from "./ConfusionMatrices";
 
 /** The progress of a training run: whether it runs (with Cancel), the log and the result. */
 export function TrainingRunView({ run }: { run: ReturnType<typeof useTrainingRun> }) {
-  const { running, log, result } = run;
+  const { running, log, result, startedAt } = run;
+  // The log follows its newest line, as a terminal does, unless it was scrolled up to read.
+  const logBox = useRef<HTMLPreElement>(null);
+  const following = useRef(true);
+  useEffect(() => {
+    const box = logBox.current;
+    if (box && following.current) box.scrollTop = box.scrollHeight;
+  }, [log]);
   const [error, setError] = useState<string | null>(null);
   const cancel = async () => {
     try {
@@ -24,11 +31,18 @@ export function TrainingRunView({ run }: { run: ReturnType<typeof useTrainingRun
       {running !== null && (
         <div className="flex flex-wrap items-center gap-2" role="status" aria-label="Training in progress">
           <Badge>Training…</Badge>
+          {startedAt !== null && <Elapsed since={startedAt} />}
           <Button type="button" variant="outline" onClick={() => void cancel()}>Cancel</Button>
         </div>
       )}
 
-      {log.length > 0 && <pre className="model-lab-log" aria-label="Training log">{log.join("\n")}</pre>}
+      {running !== null && log.length === 0 && <p className="field-hint">Starting the trainer and reading the recordings: the first lines come once they are read.</p>}
+      {log.length > 0 && (
+        <pre ref={logBox} className="model-lab-log" aria-label="Training log"
+          onScroll={(event) => { const box = event.currentTarget; following.current = box.scrollTop + box.clientHeight >= box.scrollHeight - 8; }}>
+          {log.map(shownLogLine).join("\n")}
+        </pre>
+      )}
 
       {result && (
         <Alert variant={result.outcome === "deployable" || result.outcome === "monitorOnly" ? "default" : "destructive"} role="status" aria-label="Training result">
@@ -65,6 +79,21 @@ export function TrainingRunView({ run }: { run: ReturnType<typeof useTrainingRun
       )}
     </>
   );
+}
+
+/** How long the run has gone, counting up each second. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  const text = h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+  return <span className="text-sm tabular-nums text-muted-foreground" aria-label="Time training">{text} so far</span>;
 }
 
 /** A continued model next to the one it began from, on the same held-out recordings, each at its own cut-off. */

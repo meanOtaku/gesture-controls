@@ -179,3 +179,18 @@ describe("the v3 CNN", () => {
       merge: { snap_fingers: ["ow_snap"] } }).merge).toBeUndefined();
   });
 });
+
+describe("training progress lines", () => {
+  it("replace the progress line before them, and show without their mark", async () => {
+    const { PROGRESS_PREFIX, shownLogLine } = await import("./training");
+    let log = appendLog([], "Training one v3 CNN");
+    log = appendLog(log, `${PROGRESS_PREFIX}Training the model, network 1 of 3: pass 1 of 20 done`);
+    log = appendLog(log, `${PROGRESS_PREFIX}Training the model, network 1 of 3: pass 2 of 20 done`);
+    expect(log).toHaveLength(2);
+    expect(shownLogLine(log[1])).toBe("… Training the model, network 1 of 3: pass 2 of 20 done");
+    // A plain line after it stays, and the next progress line starts a new one.
+    log = appendLog(log, "Choosing each gesture's cut-off");
+    log = appendLog(log, `${PROGRESS_PREFIX}Cut-off model 1 of 5: pass 1 of 20 done`);
+    expect(log).toHaveLength(4);
+  });
+});

@@ -17,6 +17,7 @@ import { inTreeOrder } from "../../labels/gestures";
 import { GestureMultiSelect } from "./GestureMultiSelect";
 import { TrainingPlanEditor } from "./TrainingPlanEditor";
 import { datasetLabels, inImportOrder, recordingNumber, type DatasetLabel, type DatasetSummary } from "../types";
+import { groupRecordings } from "../recordingFilters";
 import { LabelTiming } from "./LabelTiming";
 import { LabelSwatch } from "../../labels/labelColor";
 import { splitCoverage, valueTitle, type SplitCondition } from "../../telemetry/coverage";
@@ -145,6 +146,16 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
     // What it learnt from goes in again, so it is rehearsed as the new recordings are learnt.
     if (point) setSelected((previous) => new Set([...previous, ...point.trainedOn.filter((id) => candidates.some((dataset) => dataset.id === id))]));
   };
+
+  const chooseRecordings = useCallback((ids: string[], on: boolean) =>
+    setSelected((previous) => {
+      const next = new Set(previous);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    }), [setSelected]);
 
   const toggleRecording = useCallback((id: string) =>
     setSelected((previous) => {
@@ -359,7 +370,7 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
 
         {target !== "" && (
           <>
-            <TrainingRecordings candidates={candidates} selected={selected} disabled={running !== null} labels={labels} gestures={chosenGestures} sealedCount={sealedCount} sessionOf={sessionOf} toggleRecording={toggleRecording} />
+            <TrainingRecordings candidates={candidates} selected={selected} disabled={running !== null} labels={labels} gestures={chosenGestures} sealedCount={sealedCount} sessionOf={sessionOf} toggleRecording={toggleRecording} chooseRecordings={chooseRecordings} />
 
             {others.length > 0 && (
               <fieldset className="flex flex-col gap-2">
@@ -499,37 +510,73 @@ function SplitCoverageTable({ rows, label }: { rows: SplitCondition[]; label: st
 
 
 /** Progress and runtime polling must not rebuild the recording checkboxes and swatches. */
-const TrainingRecordings = memo(function TrainingRecordings({ candidates, selected, disabled, labels, gestures, sealedCount, sessionOf, toggleRecording }: {
+/** At most this many of a recording's labels are named in the list; the rest are counted. */
+const LABELS_SHOWN = 6;
+
+const TrainingRecordings = memo(function TrainingRecordings({ candidates, selected, disabled, labels, gestures, sealedCount, sessionOf, toggleRecording, chooseRecordings }: {
   candidates: DatasetSummary[]; selected: Set<string>; disabled: boolean; labels: DatasetLabel[];
   /** The gestures being taught: each recording says which of them it holds. */
   gestures: string[]; sealedCount: number;
   /** For a chosen recording that shares a session with others: which set (from 1), and how many are in it. */
   sessionOf: ReadonlyMap<string, { number: number; size: number }>;
   toggleRecording: (id: string) => void;
+  /** Chooses or leaves out every recording of a group at once. */
+  chooseRecordings: (ids: string[], on: boolean) => void;
 }) {
+  const row = (dataset: DatasetSummary) => {
+    const all = datasetLabels(dataset);
+    const shown = all.slice(0, LABELS_SHOWN);
+    return (
+      <li key={dataset.id} className="flex flex-wrap items-center gap-2 text-sm">
+        <Checkbox checked={selected.has(dataset.id)} disabled={disabled} onCheckedChange={() => toggleRecording(dataset.id)} aria-label={`Use ${dataset.originalFilename}`} />
+        <span>{dataset.sequence ? <strong className="mr-2 font-mono">{recordingNumber(dataset)}</strong> : null}{recordingTitle(dataset)}{dataset.camera ? "" : <span className="text-muted-foreground"> · no camera</span>}{dataset.labelsFrom === "motion" ? <span className="text-muted-foreground"> · estimated labels</span> : null}</span>
+        <small className="text-muted-foreground" title={all.length > shown.length ? all.join(", ") : undefined}>
+          {shown.map((label) => <LabelSwatch key={label} label={label} catalogue={labels} />)}{shown.join(", ")}{all.length > shown.length ? ` and ${all.length - shown.length} more` : ""}
+        </small>
+        {gestures.filter((gesture) => hasLabel(dataset, gesture)).slice(0, LABELS_SHOWN).map((gesture) => <Badge key={gesture} variant="secondary">has {gesture}</Badge>)}
+        {sessionOf.has(dataset.id) && (
+          <Badge variant="outline" className="session-badge" data-session={(sessionOf.get(dataset.id)!.number - 1) % 6}
+            title={`Shares watch samples with ${sessionOf.get(dataset.id)!.size - 1} other chosen recording${sessionOf.get(dataset.id)!.size === 2 ? "" : "s"}: they train or test together, and each moment counts once.`}>
+            Session {sessionOf.get(dataset.id)!.number}
+          </Badge>
+        )}
+      </li>
+    );
+  };
   return (
             <fieldset className="flex flex-col gap-2">
               <legend className="label">Recordings to use</legend>
               {candidates.length === 0 ? (
                 <p className="field-hint">No recordings imported yet.</p>
               ) : (
-                <ul className="flex flex-col gap-1" aria-label="Recordings to use">
-                  {candidates.map((dataset) => (
-                    <li key={dataset.id} className="flex flex-wrap items-center gap-2 text-sm">
-                      <Checkbox checked={selected.has(dataset.id)} disabled={disabled} onCheckedChange={() => toggleRecording(dataset.id)} aria-label={`Use ${dataset.originalFilename}`} />
-                      <span>{dataset.sequence ? <strong className="mr-2 font-mono">{recordingNumber(dataset)}</strong> : null}{recordingTitle(dataset)}{dataset.camera ? "" : <span className="text-muted-foreground"> · no camera</span>}{dataset.labelsFrom === "motion" ? <span className="text-muted-foreground"> · estimated labels</span> : null}</span>
-                      <Badge variant="outline" aria-label={`Dataset group: ${dataset.group?.trim() || "Ungrouped"}`}>Group: {dataset.group?.trim() || "Ungrouped"}</Badge>
-                      <small className="text-muted-foreground">{datasetLabels(dataset).map((label) => <LabelSwatch key={label} label={label} catalogue={labels} />)}{datasetLabels(dataset).join(", ")}</small>
-                      {gestures.filter((gesture) => hasLabel(dataset, gesture)).map((gesture) => <Badge key={gesture} variant="secondary">has {gesture}</Badge>)}
-                      {sessionOf.has(dataset.id) && (
-                        <Badge variant="outline" className="session-badge" data-session={(sessionOf.get(dataset.id)!.number - 1) % 6}
-                          title={`Shares watch samples with ${sessionOf.get(dataset.id)!.size - 1} other chosen recording${sessionOf.get(dataset.id)!.size === 2 ? "" : "s"}: they train or test together, and each moment counts once.`}>
-                          Session {sessionOf.get(dataset.id)!.number}
-                        </Badge>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                <div className="flex flex-col gap-1" aria-label="Recordings to use">
+                  {/* One folded section per group, so a long library does not make the card endless. */}
+                  {groupRecordings(candidates).map((group) => {
+                    const name = group.name ?? "In no group";
+                    const ids = group.recordings.map((dataset) => dataset.id);
+                    const chosenHere = ids.filter((id) => selected.has(id)).length;
+                    const holding = gestures.filter((gesture) => group.recordings.some((dataset) => hasLabel(dataset, gesture)));
+                    return (
+                      <details key={name} className="recording-group" aria-label={`Recordings in ${name}`}>
+                        <summary>
+                          <ChevronRightIcon className="advanced-chevron size-4" aria-hidden="true" />
+                          <span className="advanced-title">{name}</span>
+                          <span className="advanced-summary">
+                            {chosenHere} of {ids.length} chosen{holding.length > 0 ? ` · has ${holding.slice(0, LABELS_SHOWN).join(", ")}${holding.length > LABELS_SHOWN ? ` and ${holding.length - LABELS_SHOWN} more` : ""}` : ""}
+                          </span>
+                        </summary>
+                        <div className="flex flex-col gap-1 pt-2">
+                          <label className="flex items-center gap-2 text-sm">
+                            <Checkbox checked={chosenHere === ids.length ? true : chosenHere === 0 ? false : "indeterminate"} disabled={disabled}
+                              aria-label={`Use every recording in ${name}`} onCheckedChange={() => chooseRecordings(ids, chosenHere < ids.length)} />
+                            Use every one
+                          </label>
+                          <ul className="flex flex-col gap-1">{group.recordings.map(row)}</ul>
+                        </div>
+                      </details>
+                    );
+                  })}
+                </div>
               )}
               {sessionOf.size > 0 && (
                 <p className="field-hint">

@@ -14,8 +14,10 @@ export function ConfusionMatrices({ confusion, current }: { confusion: Confusion
   const mark = (gesture: string) => (gesture === current ? "confusion-current" : undefined);
   const cell = (right: boolean, count: number) => (count === 0 ? undefined : right ? "confusion-hit" : "confusion-miss");
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1 overflow-x-auto">
+    // A set width, not its content's: the result box lays its contents out in a grid, whose items otherwise grow to the
+    // table's width, so a model of many gestures ran off the card instead of scrolling.
+    <div className="flex w-full min-w-0 flex-col gap-3">
+      <div className="confusion-scroll flex w-full min-w-0 flex-col gap-1">
         <table className="coverage-grid confusion-grid" aria-label="Gestures caught as each gesture, played through live">
           <caption className="text-left text-sm">Played through as it runs live, each gesture at its own cut-off</caption>
           <thead>
@@ -49,7 +51,7 @@ export function ConfusionMatrices({ confusion, current }: { confusion: Confusion
         </table>
         <p className="field-hint">Each row is what was made; each column, the model that went off. A gesture caught by two models counts in both. In the last row, a model going off with no gesture under way is a false alarm.</p>
       </div>
-      <div className="flex flex-col gap-1 overflow-x-auto">
+      <div className="confusion-scroll flex w-full min-w-0 flex-col gap-1">
         <table className="coverage-grid confusion-grid" aria-label="Each held-out moment by what it is and what the model said">
           <caption className="text-left text-sm">Each moment of the test recordings</caption>
           <thead>

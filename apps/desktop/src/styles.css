@@ -560,6 +560,12 @@ html.overlay-document body::before { display:none; }
 .label-row-phase { margin-left:1.5rem; border-left:2px solid var(--line); }
 /* A multi-gesture model's confusion matrices: right on the diagonal, mistaken off it. */
 .confusion-grid caption { caption-side:top; padding-bottom:.25rem; }
+/* Many gestures make a wide, tall table: it scrolls inside its box, its header row and gesture column staying in view. */
+.confusion-scroll { overflow:auto; max-height:28rem; }
+.confusion-scroll .coverage-grid { max-width:none; }
+.confusion-grid thead th { position:sticky; top:0; z-index:1; background:var(--surface-2); }
+.confusion-grid tbody th, .confusion-grid thead th:first-child { position:sticky; left:0; background:var(--surface-2); }
+.confusion-grid thead th:first-child { z-index:2; }
 .confusion-hit { font-weight:600; }
 .confusion-miss { color:var(--destructive); }
 .confusion-current { text-decoration:underline; text-underline-offset:3px; }

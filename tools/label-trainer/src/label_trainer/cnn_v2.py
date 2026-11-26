@@ -177,7 +177,7 @@ def _train(net, x: np.ndarray, y: np.ndarray, rng: np.random.Generator, epochs: 
         loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float32, device=where))
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimiser, max(1, epochs * ((len(y) + cnn.BATCH - 1) // cnn.BATCH)))
     generator = torch.Generator(device=where).manual_seed(int(rng.integers(2**31)))
-    for _ in range(epochs):
+    for _ in cnn.passes(epochs):
         net.train()
         if frozen_norm:
             for layer in net.modules():
@@ -214,6 +214,7 @@ def fit(x: np.ndarray, y: np.ndarray, seed: int, epochs: int | None = None, star
     nets = []
     for member in range(len(begun) if begun is not None else MEMBERS):
         torch.manual_seed(seed + member)
+        cnn.network(member + 1, len(begun) if begun is not None else MEMBERS)
         torch.set_num_threads(max(1, torch.get_num_threads()))
         if begun is None:
             net = _net(1 if classes is None else len(classes) + 1)
