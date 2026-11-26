@@ -247,7 +247,7 @@
     "id": "14-prospective-protocol",
     "title": "Proposed validation protocol",
     "caption": "Proposed frozen development, physical perturbation, prospective generalisation and complete-interaction workflow. This figure contains no measured results. Required sample size/exposure must be decided from pilot variability and precision goals.",
-    "evidence_status": "proposed protocol — not performed",
+    "evidence_status": "proposed protocol - not performed",
     "sources": [
       "docs/paper/notes/PAPER_IMPROVEMENT_GUIDE.md"
     ],

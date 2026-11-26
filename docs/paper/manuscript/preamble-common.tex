@@ -7,6 +7,7 @@
 \usepackage{url,xurl}
 \usepackage{xcolor}
 \usepackage{microtype}
+\usepackage{etoolbox}
 \setlength{\emergencystretch}{2em}
 % Visible placeholder for text still to be written. Shows in red in the PDF.
 % Build with \def\final{} before \documentclass... or just search for \todo before submitting.
@@ -21,6 +22,8 @@
 \newif\ifmorefigures
 % What the document calls itself; report.tex changes it to "report".
 \newcommand{\thisdocument}{paper}
+% Where redrawn figures come from; report.tex points it at report/figures (see report/make_figures.py).
+\newcommand{\figdir}{figures}
 % Table hooks: plain booktabs in the papers, a full grid in the report (report/style.tex).
 \newcolumntype{E}{@{}}% outer edge
 \newcolumntype{I}{}% between columns
@@ -30,5 +33,5 @@
 \newcommand{\paperTitle}{Look, Pinch, Turn: Continuous Desktop Control with Unmodified Consumer Wearables}
 \newcommand{\paperShortTitle}{Look, Pinch, Turn}
 % Registered M.Tech dissertation title, used on the report.
-\newcommand{\reportTitle}{Spatial Gesture Control: Multimodal Head- and Wrist-Based Interaction Using Commodity Wearable Sensors}
+\newcommand{\reportTitle}{Spatial Gesture Control: Multimodal Head and Wrist-Based Interaction Using Commodity Wearable Sensors}
 \newcommand{\authorName}{Vaibhav Bisht}

@@ -88,7 +88,7 @@ def latency_histogram(replay):
     lat = np.array([x for r in v["perRecording"].values() for x in r["latenciesMs"]])
     fig, ax = plt.subplots(figsize=(5.2, 2.6))
     ax.axvspan(300, 900, color=BLUE, alpha=0.07, lw=0)
-    ax.text(895, 0.97, "Match window (300–900 ms)", transform=ax.get_xaxis_transform(), ha="right", va="top", color=MUTED, fontsize=8)
+    ax.text(895, 0.97, "Match window (300-900 ms)", transform=ax.get_xaxis_transform(), ha="right", va="top", color=MUTED, fontsize=8)
     ax.hist(lat, bins=np.arange(300, 925, 25), color=BLUE, edgecolor="white", linewidth=1.0)
     med = float(np.median(lat))
     ax.axvline(med, color=INK, lw=1.0, ls="--")

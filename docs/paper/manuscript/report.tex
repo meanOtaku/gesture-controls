@@ -8,6 +8,7 @@
 \morefigurestrue
 \input{report/style}
 \renewcommand{\thisdocument}{report}
+\renewcommand{\figdir}{report/figures}
 \usepackage[numbers]{natbib}
 \usepackage[hidelinks]{hyperref}
 \IfFileExists{placeins.sty}{\usepackage{placeins}}{\input{floatbarrier-fallback}}
@@ -47,7 +48,7 @@
 \clearpage
 \renewcommand{\bibname}{References}
 \renewcommand{\bibsection}{\chapter*{\bibname}\phantomsection\addcontentsline{toc}{chapter}{\bibname}}
-\bibliographystyle{plainnat}
+\bibliographystyle{report/plainnat-hyphen}
 \bibliography{refs}
 
 \clearpage

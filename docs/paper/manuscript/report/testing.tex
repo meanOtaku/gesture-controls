@@ -40,7 +40,7 @@ The Rust total, 950 tests, also includes 117 tests for the separate drone-contro
 
 \paragraph{Model integrity.} The label-inference tests try to load bundles that are malformed, oversized, carry the wrong hash, declare the wrong features or contain non-finite weights, and check that each one is refused.
 
-\paragraph{Training--runtime parity.} The features are computed twice, by the Python trainer and by the Rust runtime. Four shared fixture files hold reference cases for the pulse features, the motion features, the CNN input and the detection rule. Both implementations are tested against the same fixtures, so a change on one side that is not made on the other fails the tests. This is what allows a model trained in Python to be trusted when it runs in Rust.
+\paragraph{Training-runtime parity.} The features are computed twice, by the Python trainer and by the Rust runtime. Four shared fixture files hold reference cases for the pulse features, the motion features, the CNN input and the detection rule. Both implementations are tested against the same fixtures, so a change on one side that is not made on the other fails the tests. This is what allows a model trained in Python to be trusted when it runs in Rust.
 
 \paragraph{Transport and protocol.} The watch-bridge and watch tests cover message framing and reassembly over Bluetooth, sequence handling, device identity, the default transport choice and the watch's sensor-clock rebasing.
 

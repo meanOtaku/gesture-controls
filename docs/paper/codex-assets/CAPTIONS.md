@@ -1,6 +1,6 @@
 # Figure captions and evidence status
 
-## 01-system-architecture — System architecture
+## 01-system-architecture - System architecture
 
 **Evidence:** implemented architecture schematic
 
@@ -12,7 +12,7 @@ Implemented sensing/computation placement. Camera annotation is an offline path,
 
 **Sources:** `docs/architecture/label-inference.md`, `docs/paper/manuscript/sections/03-system-design.tex`
 
-## 02-interaction-policy — Interaction policy
+## 02-interaction-policy - Interaction policy
 
 **Evidence:** implemented policy schematic
 
@@ -24,7 +24,7 @@ Conceptual interaction state and cancellation paths. A recognizer event is not c
 
 **Sources:** `docs/paper/manuscript/sections/03-system-design.tex`
 
-## 03-hardware-positioning — Hardware positioning
+## 03-hardware-positioning - Hardware positioning
 
 **Evidence:** literature-positioning schematic
 
@@ -36,7 +36,7 @@ Original comparison schematic, not product photographs. μDPad uses custom hardw
 
 **Sources:** `https://doi.org/10.1145/3776574.3831197`, `docs/paper/notes/PAPER_IMPROVEMENT_GUIDE.md`
 
-## 04-annotation-telemetry — Observed telemetry and annotation
+## 04-annotation-telemetry - Observed telemetry and annotation
 
 **Evidence:** observed raw-data excerpt
 
@@ -48,7 +48,7 @@ Unmodified recorded row subset around the first saved effective-label correction
 
 **Sources:** `data/telemetry/ppg.csv`, `data/telemetry/imu.csv`, `data/telemetry/selection.json`
 
-## 05-historical-score-timeline — Historical score timeline
+## 05-historical-score-timeline - Historical score timeline
 
 **Evidence:** stored historical model replay
 
@@ -60,7 +60,7 @@ First 45 seconds of the stored pinch_in-ae0a22bf timeline. Vertical styles disti
 
 **Sources:** `data/historical/report-figure-data.json`
 
-## 06-sensor-delivery-timing — Sensor delivery timing
+## 06-sensor-delivery-timing - Sensor delivery timing
 
 **Evidence:** stored historical timestamp analysis
 
@@ -72,7 +72,7 @@ Stored positive timestamp-gap histograms over the historical model cohort. Equal
 
 **Sources:** `data/historical/report-figure-data.json`
 
-## 07-dataset-identity — Dataset identity audit
+## 07-dataset-identity - Dataset identity audit
 
 **Evidence:** historical and current dataset audits
 
@@ -84,7 +84,7 @@ Historical 37-export audit and the new read-only collection audit are separate s
 
 **Sources:** `data/historical/evidence-audit.json`, `data/current-inventory.json`
 
-## 08-historical-day-transfer — Historical day transfer
+## 08-historical-day-transfer - Historical day transfer
 
 **Evidence:** historical exploratory results
 
@@ -96,7 +96,7 @@ Historical camera-label leave-one-day-out exploration with the all-moments/no-st
 
 **Sources:** `data/historical/day-transfer.md`
 
-## 09-motion-recovery-documented — Motion-history recovery
+## 09-motion-recovery-documented - Motion-history recovery
 
 **Evidence:** documented exploratory summary only
 
@@ -108,7 +108,7 @@ Counts transcribed programmatically from the original motion-hangover report for
 
 **Sources:** `data/documented/motion-hangover.md`
 
-## 10-v2-operating-points — CNNv2 operating points
+## 10-v2-operating-points - CNNv2 operating points
 
 **Evidence:** stored benchmark with verified OOF threshold arithmetic
 
@@ -120,7 +120,7 @@ Each model is plotted at its stored chosen threshold. The two final V2 operating
 
 **Sources:** `data/v2/*.json`, `derived/metrics.json`
 
-## 11-multiclass-confusion — Multiclass confusion matrix
+## 11-multiclass-confusion - Multiclass confusion matrix
 
 **Evidence:** recomputed from original prediction vectors
 
@@ -132,7 +132,7 @@ Independently recomputed from all saved seed-17 held-out decision vectors. Rows 
 
 **Sources:** `data/multiclass/predictions/*.npz`, `data/multiclass/snapshot.json`, `derived/confusion-seed-17.csv`
 
-## 12-multiclass-seeds — Seed variation
+## 12-multiclass-seeds - Seed variation
 
 **Evidence:** recomputed from original prediction vectors
 
@@ -144,7 +144,7 @@ All three models are shown, not an ensemble or a test-selected best seed. Accura
 
 **Sources:** `data/multiclass/predictions/*.npz`, `derived/multiclass-metrics.csv`
 
-## 13-multiclass-events — Multiclass continuous events
+## 13-multiclass-events - Multiclass continuous events
 
 **Evidence:** stored events; frozen-source replay verified separately
 
@@ -156,9 +156,9 @@ Stored seed-17 event aggregates, with recall/FAR arithmetic checked in analyze.p
 
 **Sources:** `data/multiclass/results.json`, `derived/event-replay-verification.json`
 
-## 14-prospective-protocol — Proposed validation protocol
+## 14-prospective-protocol - Proposed validation protocol
 
-**Evidence:** proposed protocol — not performed
+**Evidence:** proposed protocol - not performed
 
 Proposed frozen development, physical perturbation, prospective generalisation and complete-interaction workflow. This figure contains no measured results. Required sample size/exposure must be decided from pilot variability and precision goals.
 
@@ -168,7 +168,7 @@ Proposed frozen development, physical perturbation, prospective generalisation a
 
 **Sources:** `docs/paper/notes/PAPER_IMPROVEMENT_GUIDE.md`
 
-## 15-paired-model-summary — Paired detector summary
+## 15-paired-model-summary - Paired detector summary
 
 **Evidence:** documented summary only
 
@@ -180,7 +180,7 @@ Later paired-model Markdown summary: 95/120 pinch-in and 96/127 pinch-out catche
 
 **Sources:** `data/documented/paired-models.md`
 
-## 16-cnnv2-architecture — CNNv2 architecture
+## 16-cnnv2-architecture - CNNv2 architecture
 
 **Evidence:** implemented architecture schematic
 

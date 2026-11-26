@@ -26,7 +26,7 @@ Per-label trainer & A developer checkout & Not shipped; the desktop runs it thro
 
 The desktop backend is a Rust workspace split into crates with one job each: wire types (\texttt{protocol}), head tracking (\texttt{head-tracking}, \texttt{native-head-tracking}), watch transport (\texttt{watch-bridge}), feature extraction and model execution (\texttt{pinch-inference}, \texttt{label-inference}), interaction logic (\texttt{interaction-engine}) and native volume control (\texttt{volume-control}). The Tauri backend wires them together and talks to the React front end through Tauri events and commands. A second, transparent, always-on-top window shows the volume knob during a grab.
 
-Several background tasks run in the backend. The watch event loop routes every incoming message. Stale or rejected model input clears the detection it was holding, and the recipe engine ends any grab that depended on it. A time-sync task estimates the watch--desktop clock offset every 5\,s for display; it is never applied to samples. A dedicated thread applies volume changes, at most one write every 100\,ms, so that slow operating-system calls never block the event loop.
+Several background tasks run in the backend. The watch event loop routes every incoming message. Stale or rejected model input clears the detection it was holding, and the recipe engine ends any grab that depended on it. A time-sync task estimates the watch-desktop clock offset every 5\,s for display; it is never applied to samples. A dedicated thread applies volume changes, at most one write every 100\,ms, so that slow operating-system calls never block the event loop.
 
 \section{Watch Application}
 
@@ -34,7 +34,7 @@ The watch application is a self-contained Kotlin project for Wear OS. It streams
 
 Battery life shaped much of the design. Sensors, PPG and the CPU wake lock run only while a desktop is connected and receiving. While the app is waiting for a desktop, it keeps a foreground service so that Samsung's background process freezer does not suspend it, but it releases every sensor and the wake lock. The standard off-body sensor pauses collection when the watch is taken off. PPG is sent whenever the SDK delivers samples, instead of on a fixed polling timer, and orientation messages are encoded with a plain string builder, which a JVM benchmark measured as eight times faster than the earlier JSON-object encoder (0.4 against 3.2\,µs per message).
 
-\section{Watch--Desktop Transport}
+\section{Watch-Desktop Transport}
 
 The watch reaches the desktop over one of two transports, chosen on the watch and mirrored in the desktop settings. Exactly one is active at a time, and a failing transport reports its error instead of silently falling back to the other.
 
@@ -67,6 +67,14 @@ The desktop application provides the live view of sensor streams, settings, cali
 All user state lives in the operating system's application directories: settings, recordings, datasets, the label catalogue, model bundles and the model registry. Writes that matter are atomic, and a corrupt registry file is reported as an error and left untouched instead of being replaced with an empty one.
 
 \section{Recording and Labelling Tool}
+
+Figure~\ref{fig:pipeline} summarises the path from sensing to control.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=1\linewidth]{report/figures/data-pipeline}
+\caption[Data pipeline from sensing to control]{Data pipeline from sensing to control. Streaming uses Bluetooth or Wi-Fi for the watch and the headset provider for head orientation.}\label{fig:pipeline}
+\end{figure}
 
 The Recorder saves each session as an immutable bundle containing the raw sensor CSV, a metadata file and an annotations file. Bundles are staged and then renamed into place, so a crash never leaves a half-written recording, and they are never rewritten.
 

@@ -15,7 +15,7 @@ The watch connects over Bluetooth Low Energy or Wi-Fi, and samples keep their wa
 
 \begin{widefigure}
 \centering
-\includegraphics[width=1\linewidth,height=\textheight,keepaspectratio,alt={System architecture: headphone orientation supplies target selection, watch PPG and IMU supply desktop causal inference, and a paired interaction policy controls bounded volume writes; camera reference annotation is an offline path.}]{figures/system-overview.png}
+\includegraphics[width=1\linewidth,height=\textheight,keepaspectratio,alt={System architecture: headphone orientation supplies target selection, watch PPG and IMU supply desktop causal inference, and a paired interaction policy controls bounded volume writes; camera reference annotation is an offline path.}]{\figdir/system-overview}
 \caption[System overview]{System overview. Head orientation selects the target, watch PPG and IMU feed a causal detector on the laptop, and a paired grab/release policy drives bounded volume changes. The camera is used only to create reference labels.}\label{fig-system}
 \end{widefigure}
 
@@ -30,6 +30,16 @@ In the application this interaction is a recipe that the user sets up, with pinc
 The reason for this split is that a pinch is a momentary event, while adjusting the volume takes time. Letting one classifier score drive the output directly would tie the two together. Instead, recognition, interaction state and cancellation are handled separately. A grab also ends when the head leaves the target, when the user presses Escape, when the data become stale or are rejected, when the mode changes or when the model is replaced. If a start and a release arrive together, the release wins.
 \else
 Because a pinch is momentary while adjusting the volume takes time, recognition, interaction state and cancellation are handled separately. A grab also ends when the head leaves the target, on Escape, on stale or rejected data, on a mode change or on model replacement, and a simultaneous release beats a start.
+\fi
+
+\iffull
+Figure~\ref{fig:states} shows these states and the events that move between them.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=1\linewidth]{report/figures/interaction-states}
+\caption[Interaction states]{Interaction states. A pinch-in only starts the grab and a pinch-out only ends it; the interaction logic holds the grab in between. Dashed: any cancellation condition returns to Idle.}\label{fig:states}
+\end{figure}
 \fi
 
 \subsect{Bounded actuation and failure handling}\label{bounded-actuation-and-failure-handling}

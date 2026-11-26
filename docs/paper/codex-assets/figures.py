@@ -74,12 +74,12 @@ def schematics():
     ax.text(.5,.94,'Conceptual policy overview; exact guards remain authoritative in source code',ha='center',fontsize=9)
     ax.text(.5,.015,'Off / Monitor / Live are actuation modes. Classifier silence is not a physical release.',ha='center',fontsize=10)
     save(fig,'02-interaction-policy','Interaction policy','Conceptual interaction state and cancellation paths. A recognizer event is not continuous control state, and silence is not release. Physical fault and task acceptance remain unmeasured here.','implemented policy schematic',['docs/paper/manuscript/sections/03-system-design.tex'],'Fresh pinch-in starts a grab; release or cancellation ends it, independently of classifier silence.')
-    fig,ax=diagram('Closest-prior-work hardware distinction — not a performance ranking',(11,5.5))
+    fig,ax=diagram('Closest-prior-work hardware distinction - not a performance ranking',(11,5.5))
     box(ax,.03,.23,.43,.57,'μDPad: purpose-built prototype\n\nWaveshare ESP32-S3-LCD + QMI8658\nAdditional XIAO ESP32-S3\nEight-channel spatial PPG\n\nPinch close/open + wrist rotation','#fff0d8',11)
     box(ax,.54,.23,.43,.57,'This project: commercial devices\n\nUnmodified Samsung Galaxy Watch\nBuilt-in green / red / IR PPG + IMU\nConsumer headphone head tracking\n\nLaptop inference and bounded control','#e6f3eb',11)
     ax.text(.5,.08,'Spatial optical channels ≠ wavelength channels. Task, cohort and sensors differ.\nCommercial-watch PPG gesture sensing also predates this project.',ha='center',fontsize=10)
     save(fig,'03-hardware-positioning','Hardware positioning','Original comparison schematic, not product photographs. μDPad uses custom hardware; this project uses built-in commercial-watch sensors. The interaction concept overlaps. No accuracy superiority or first-commercial-watch claim is made.','literature-positioning schematic',['https://doi.org/10.1145/3776574.3831197','docs/paper/notes/PAPER_IMPROVEMENT_GUIDE.md'],'Custom spatial-PPG prototype contrasted with an unmodified commercial watch; no performance bars.')
-    fig,ax=diagram('CNNv2 feature/branch overview — architecture schematic',(11,5.2))
+    fig,ax=diagram('CNNv2 feature/branch overview - architecture schematic',(11,5.2))
     box(ax,.02,.35,.20,.33,'Past-only input\n1 s on 100 Hz grid\n+ scaling history')
     branches=[(.73,'Accelerometer\n+ jerk envelope'),(.43,'Gyroscope'),(.13,'Green / red / IR PPG')]
     for y,label in branches:
@@ -111,7 +111,7 @@ def telemetry():
         for a,b,label in spans(t,new):
             if label in LABEL_COLORS and label:ax.axvspan(a,b,color=LABEL_COLORS[label],alpha=.09)
     axs[-1].set_xlabel('Seconds from first original PPG timestamp (watch clock)');axs[-1].set_xlim(t[0],t[-1])
-    fig.suptitle('Observed signals and saved annotation correction — not model output',fontsize=13)
+    fig.suptitle('Observed signals and saved annotation correction - not model output',fontsize=13)
     save(fig,'04-annotation-telemetry','Observed telemetry and annotation','Unmodified recorded row subset around the first saved effective-label correction. Gesture bands are shaded and named. Green/red/IR are centred and divided by the unscaled MAD of the displayed excerpt for viewing only. No model scores, filtering or timing shifts are manufactured.','observed raw-data excerpt',['data/telemetry/ppg.csv','data/telemetry/imu.csv','data/telemetry/selection.json'],'PPG and gyroscope traces above original and corrected gesture-label bands.','Display-only median/MAD scaling per PPG channel; gyroscope Euclidean norm; original timestamp differences.')
 
 def historical_figures(m):
@@ -130,13 +130,13 @@ def historical_figures(m):
     handles,labels=ax.get_legend_handles_labels();handles += [Line2D([],[],ls=':',color=COLORS[2],label='Caught reference start'),Line2D([],[],ls='-.',color=COLORS[1],label='Missed reference start'),Line2D([],[],marker='v',ls='',color='black',label='Emitted event')]
     handles += [Patch(facecolor=color,alpha=.25,label=label.replace('_','-')) for label,color in LABEL_COLORS.items() if label.startswith('pinch_')]
     ax.legend(handles=handles,loc='upper center',ncol=4,fontsize=8)
-    ax.set(xlim=(0,stop),ylim=(-.02,1.08),xlabel='Seconds from stored first scored decision',ylabel='Model score',title='Historical model score replay — original operating point')
+    ax.set(xlim=(0,stop),ylim=(-.02,1.08),xlabel='Seconds from stored first scored decision',ylabel='Model score',title='Historical model score replay - original operating point')
     save(fig,'05-historical-score-timeline','Historical score timeline','First 45 seconds of the stored pinch_in-ae0a22bf timeline. Vertical styles distinguish caught/missed reference starts; triangles mark actual stored emissions and background bands show stored gesture intervals. Scores/times were rounded by the original exporter. This is not a fresh inference run or a CNNv2 trace.','stored historical model replay',['data/historical/report-figure-data.json'],'Stored classifier score with threshold, actual emissions and caught or missed reference starts.','Original exporter rounding retained; display cropped at 45 s; no interpolation over unavailable intervals.')
     fig,axs=plt.subplots(1,2,figsize=(11,4.1),layout='constrained')
     for ax,stream,color in zip(axs,['ppg','imu'],COLORS):
         z=d['timing'][stream];bins=np.array(z['bins_ms']);counts=np.array(z['counts']);ax.bar(bins[:-1],100*counts/counts.sum(),width=np.diff(bins),align='edge',color=color)
         ax.set(xlabel='Positive inter-sample interval (ms)',ylabel='Intervals (%)',title=f'{stream.upper()}: median {z["median_ms"]:.2f} ms; p99 {z["p99_ms"]:.2f} ms',xlim=(0,100))
-    fig.suptitle('Historical stream delivery timing — not the model resampling rate')
+    fig.suptitle('Historical stream delivery timing - not the model resampling rate')
     save(fig,'06-sensor-delivery-timing','Sensor delivery timing','Stored positive timestamp-gap histograms over the historical model cohort. Equal timestamps were excluded by the original exporter. Gaps at or above 100 ms were folded into the last 99–100 ms bin; maxima and >250 ms counts remain in the source JSON.','stored historical timestamp analysis',['data/historical/report-figure-data.json'],'PPG and IMU gap histograms distinguish real sampling/delivery from the inference grid.','Counts normalized within stream; original tail clipping explicitly retained.')
     fig,ax=plt.subplots(figsize=(8.6,4.5),layout='constrained');audit=m['audit'];x=np.arange(2)
     for off,k,label,color in [(-.17,'exports','Exported folders',COLORS[0]),(.17,'unique','Distinct exact stream pairs',COLORS[2])]:
@@ -153,7 +153,7 @@ def measured_and_documented(m):
     for key,label,color,marker in [('before','All-history median',COLORS[1],'s'),('after','Fast-motion history excluded',COLORS[0],'o')]:
         ax.plot(z['gaps_s'],100*np.array(z[key])/z['n'],label=label,color=color,marker=marker,lw=1.7)
         for x,n in zip(z['gaps_s'],z[key]):ax.annotate(f'{n}/50',(x,100*n/50),xytext=(0,7 if key=='after' else -15),textcoords='offset points',ha='center',fontsize=8)
-    ax.set(xlabel='Seconds from end of a 6 s spliced motion burst to pinch',ylabel='Peak-window detection (%)',ylim=(0,105),title='Documented synthetic motion recovery — not a physical trial');ax.legend(loc='center right',fontsize=9)
+    ax.set(xlabel='Seconds from end of a 6 s spliced motion burst to pinch',ylabel='Peak-window detection (%)',ylim=(0,105),title='Documented synthetic motion recovery - not a physical trial');ax.legend(loc='center right',fontsize=9)
     save(fig,'09-motion-recovery-documented','Motion-history recovery','Counts transcribed programmatically from the original motion-hangover report for its 50-start pinch-in experiment. This is peak-window detection after a synthetic splice, not standard event recall, not raw replay regeneration, and not a live physical-motion study. No confidence intervals are asserted.','documented exploratory summary only',['data/documented/motion-hangover.md'],'Before/after scaling counts show recovery at five delays after a spliced six-second movement.','Reported counts divided by 50; straight lines connect only the five documented conditions.')
     names=['Reference','V2 gated','V2 + overlay','App-trained V2']
     order=['ref-ae0a22bf','final-branches-warp-env-m3-gate600q10','final-branches-warp-env-m3-overlay2-gate600q10','app-trained-v2-pinch_in-6e2053d0']
@@ -169,12 +169,12 @@ def measured_and_documented(m):
         axs[1].bar(np.arange(4)+(i-1.5)*width,v,width,color=color,label=name)
     axs[0].set(xticks=x,xticklabels=['Live-style','Moving','Resting'],ylabel='Event recall (%)',ylim=(0,115));axs[0].legend(ncol=2,fontsize=9,loc='upper center')
     axs[1].set(xticks=np.arange(4),xticklabels=['Moving','Resting','Everyday negatives','Still negatives'],ylabel='False activations / negative hour')
-    fig.suptitle('Stored operating points — fixed historical benchmark, not an untouched test')
+    fig.suptitle('Stored operating points - fixed historical benchmark, not an untouched test')
     save(fig,'10-v2-operating-points','CNNv2 operating points','Each model is plotted at its stored chosen threshold. The two final V2 operating points were independently reselected from saved training-OOF budget tables; reference/app thresholds are stored values. This is a descriptive comparison, not an isolated component ablation. Repeated historical test exploration limits confirmatory interpretation; zero observed FA is not zero long-run risk.','stored benchmark with verified OOF threshold arithmetic',['data/v2/*.json','derived/metrics.json'],'Context-specific event recall and false activations for four stored model operating points.','Recall=100*caught/gestures; FAR=fa/negative_hours; no threshold optimized against test groups.')
     rows_=m['paired_documented'];fig,axs=plt.subplots(1,3,figsize=(11,4.2),layout='constrained');labels=[r['label'].replace('_','-') for r in rows_]
     for ax,key,title in zip(axs,['recall','far_per_hour_rounded','median_latency_ms'],['Event recall (%)','Reported false activations / h','Reported median latency (ms)']):
         vals=[100*r['caught']/r['gestures'] if key=='recall' else r[key] for r in rows_];bars=ax.bar(labels,vals,color=COLORS[:2]);ax.bar_label(bars,fmt='%.1f',padding=3);ax.set_ylabel(title);ax.set_ylim(0,max(vals)*1.22)
-    fig.suptitle('Later paired detector report — archived summary, not independently replayed')
+    fig.suptitle('Later paired detector report - archived summary, not independently replayed')
     save(fig,'15-paired-model-summary','Paired detector summary','Later paired-model Markdown summary: 95/120 pinch-in and 96/127 pinch-out catches. FAR was rounded in the original summary. Corresponding original full run artifacts were not recovered; similarly named results elsewhere have different denominators and were deliberately not substituted. Do not combine these with the older 47/57 cohort or call this a freshly verified model comparison.','documented summary only',['data/documented/paired-models.md'],'Three panels reproduce documented paired-detector recall, rounded FAR and median latency.')
 
 def multiclass(m):
@@ -188,21 +188,21 @@ def multiclass(m):
     fig,ax=plt.subplots(figsize=(9,4.6),layout='constrained');x=np.arange(3)
     for i,(key,label,color) in enumerate(zip(['accuracy','balanced_accuracy','macro_f1'],['Accuracy','Balanced accuracy','Macro-F1'],COLORS)):
         vals=[100*r['test'][key] for r in m['multiclass']];bars=ax.bar(x+(i-1)*.23,vals,.22,color=color,label=label);ax.bar_label(bars,fmt='%.2f',padding=3,fontsize=8)
-    ax.set(xticks=x,xticklabels=[f'Seed {r["seed"]}' for r in m['multiclass']],ylabel='Score out of 100 (%)',ylim=(0,110),title='Three independent models on the same split — not confidence intervals');ax.legend(ncol=3,loc='lower center')
+    ax.set(xticks=x,xticklabels=[f'Seed {r["seed"]}' for r in m['multiclass']],ylabel='Score out of 100 (%)',ylim=(0,110),title='Three independent models on the same split - not confidence intervals');ax.legend(ncol=3,loc='lower center')
     save(fig,'12-multiclass-seeds','Seed variation','All three models are shown, not an ensemble or a test-selected best seed. Accuracy, balanced accuracy and macro-F1 were recomputed from saved vectors. Seed variation on one split is not participant uncertainty.','recomputed from original prediction vectors',['data/multiclass/predictions/*.npz','derived/multiclass-metrics.csv'],'Three models have high overall accuracy but lower class-balanced scores.')
     events=first['stored_test_events'];fig,axs=plt.subplots(1,3,figsize=(11,4.6),layout='constrained')
     for ax,key,title in zip(axs,['gestureRecall','falseActivationsPerHour','medianLatencyMs'],['Event recall (%)','False activations / negative h','Matched median latency (ms)']):
         vals=[events[k][key]*(100 if key=='gestureRecall' else 1) for k in ['pinch_in','pinch_hold','pinch_out']];bars=ax.bar(labels[1:],vals,color=COLORS[:3]);ax.bar_label(bars,fmt='%.1f',padding=3);ax.set_ylabel(title);ax.tick_params(axis='x',labelrotation=25);ax.set_ylim(0,max(vals)*1.22)
-    fig.suptitle('Seed 17 continuous replay — delayed-state target, not production onset target')
+    fig.suptitle('Seed 17 continuous replay - delayed-state target, not production onset target')
     save(fig,'13-multiclass-events','Multiclass continuous events','Stored seed-17 event aggregates, with recall/FAR arithmetic checked in analyze.py and independently reproducible via replay.py using frozen trainer source and matching raw recordings. Hold recall means hold-entry detection, not duration accuracy. Event classes use different negative exposure denominators. No binary-superiority claim is made.','stored events; frozen-source replay verified separately',['data/multiclass/results.json','derived/event-replay-verification.json'],'Three panels report event recall, false activations and latency for pinch-in, pinch-out and hold entry.')
 
 def protocol():
-    fig,ax=diagram('Proposed next experiments — no outcome values exist yet',(11,5.8))
+    fig,ax=diagram('Proposed next experiments - no outcome values exist yet',(11,5.8))
     boxes=[(.02,.62,'1. Declare + freeze\nLabels, groups, thresholds\nBudgets and match windows'),(.37,.62,'2. Matched ablations\nIMU / PPG / fusion\nScaling and gate variants'),(.72,.62,'3. Physical perturbations\nMovement then pinch\nHaptics on/off with logs'),(.72,.12,'4. Prospective collection\nNew days + refits + users\nCalibration kept separate'),(.37,.12,'5. Complete interaction\nSelect → grab → adjust → release\nFault and cancellation trials'),(.02,.12,'6. Report every outcome\nMiss / late / repeat / FA\nExposure, latency, availability')]
     for x,y,t in boxes:box(ax,x,y,.26,.25,t,'#fff0d8' if y>.5 else '#e6f3eb',9)
     arrow(ax,(.28,.745),(.37,.745));arrow(ax,(.63,.745),(.72,.745));arrow(ax,(.85,.62),(.85,.37));arrow(ax,(.72,.245),(.63,.245));arrow(ax,(.37,.245),(.28,.245))
     ax.text(.5,.015,'Study design schematic only. No participant outcomes, power estimates or superiority results are invented.',ha='center',fontsize=9)
-    save(fig,'14-prospective-protocol','Proposed validation protocol','Proposed frozen development, physical perturbation, prospective generalisation and complete-interaction workflow. This figure contains no measured results. Required sample size/exposure must be decided from pilot variability and precision goals.','proposed protocol — not performed',['docs/paper/notes/PAPER_IMPROVEMENT_GUIDE.md'],'Six connected steps separate development, freezing, new data and interaction validation.')
+    save(fig,'14-prospective-protocol','Proposed validation protocol','Proposed frozen development, physical perturbation, prospective generalisation and complete-interaction workflow. This figure contains no measured results. Required sample size/exposure must be decided from pilot variability and precision goals.','proposed protocol - not performed',['docs/paper/notes/PAPER_IMPROVEMENT_GUIDE.md'],'Six connected steps separate development, freezing, new data and interaction validation.')
 
 def main():
     global OUT
@@ -214,7 +214,7 @@ def main():
     write_json(OUT.parent/'figure-catalog.json',CATALOG)
     lines=['# Figure captions and evidence status','']
     for f in CATALOG:
-        lines += [f'## {f["id"]} — {f["title"]}','',f'**Evidence:** {f["evidence_status"]}', '',f['caption'],'',f'**Alt text:** {f["alt"]}','',f'**Transformations:** {f["transformations"]}','', '**Sources:** '+', '.join('`'+s+'`' for s in f['sources']),'']
+        lines += [f'## {f["id"]} - {f["title"]}','',f'**Evidence:** {f["evidence_status"]}', '',f['caption'],'',f'**Alt text:** {f["alt"]}','',f'**Transformations:** {f["transformations"]}','', '**Sources:** '+', '.join('`'+s+'`' for s in f['sources']),'']
     (OUT.parent/'CAPTIONS.md').write_text('\n'.join(lines))
     print(f'Generated {len(CATALOG)} figures × PNG/SVG/PDF with captions, alt text and provenance.')
 
