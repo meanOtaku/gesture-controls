@@ -321,6 +321,7 @@ pub fn run() {
             export_copies::scan_export_copies,
             export_copies::trash_export_copies,
             labelling::open_labelling_recording,
+            labelling::open_labelling_recording_packed,
             labelling::labelling_camera_evidence,
             labelling::labelling_haptics,
             labelling::save_labelling_version,

@@ -121,3 +121,29 @@ describe("snapping", () => {
     expect(snapTo(10, [], 60)).toBe(10);
   });
 });
+
+describe("unpackRecording", () => {
+  it("reads the header, the times and the values back, a blank cell as null", async () => {
+    const { unpackRecording } = await import("./labellingApi");
+    const header = JSON.stringify({ name: "r", source: { kind: "dataset", id: "d" }, durationMs: 20, originNs: "1000",
+      ppg: { rows: 2, columns: ["ppg_green"] }, imu: { rows: 1, columns: ["accel_x"] }, labelIntervals: [], manualIntervals: [], context: {} });
+    const text = new TextEncoder().encode(header);
+    const pad = (n: number) => Math.ceil(n / 8) * 8;
+    const size = pad(4 + text.length) + pad(2 * 8 + 2 * 4) + pad(8 + 4);
+    const buffer = new ArrayBuffer(size);
+    const view = new DataView(buffer);
+    view.setUint32(0, text.length, true);
+    new Uint8Array(buffer, 4).set(text);
+    let at = pad(4 + text.length);
+    view.setFloat64(at, 0, true); view.setFloat64(at + 8, 40.5, true); at += 16;
+    view.setFloat32(at, 2224000, true); view.setFloat32(at + 4, NaN, true); at = pad(at + 8);
+    view.setFloat64(at, 1.25, true); view.setFloat32(at + 8, 0.5, true);
+    const recording = unpackRecording(buffer);
+    expect(recording.name).toBe("r");
+    expect(recording.ppg.timesMs).toEqual([0, 40.5]);
+    expect(recording.ppg.columns[0]).toEqual({ name: "ppg_green", values: [2224000, null] });
+    expect(recording.imu).toEqual({ timesMs: [1.25], columns: [{ name: "accel_x", values: [0.5] }] });
+    // The same bytes as a plain array, as the bridge may hand them over.
+    expect(unpackRecording(Array.from(new Uint8Array(buffer))).imu.columns[0].values).toEqual([0.5]);
+  });
+});

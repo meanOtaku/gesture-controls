@@ -49,7 +49,7 @@ function respond() {
       case "labelling_model_replay":
         // One detection 0.8 s after the recorded pinch start at 0.5 s (caught), one at 0.2 s (false).
         return [{ label: "pinch", version: "pinch-v1", threshold: 0.9, timesMs: [0, 500, 1000], scores: [0.1, 0.95, 0.2], detections: [{ startMs: 200, endMs: 240, label: "pinch" }, { startMs: 1300, endMs: 1340, label: "pinch" }], rejections: [] }];
-      case "open_labelling_recording":
+      case "open_labelling_recording_packed":
         return { ...recording, source: args?.source };
       case "save_labelling_version":
         return { id: "d2", originalFilename: "pinch session (labelled)", importedAt: "", label: "fist, pinch", rowCount: 5, sequence: 4 };
@@ -233,7 +233,7 @@ describe("LabellingPage", () => {
     const saved = invoke.mock.calls.find(([command]) => command === "save_labelling_version");
     expect(saved?.[1]).toEqual({ source: { kind: "dataset", id: "d1" }, intervals: [{ startMs: 0, endMs: 400, label: "-" }] });
     await waitFor(() => expect(feedback.success).toHaveBeenCalledWith("Saved", expect.stringContaining("#4 pinch session (labelled)")));
-    expect(invoke).toHaveBeenCalledWith("open_labelling_recording", { source: { kind: "dataset", id: "d2" } });
+    expect(invoke).toHaveBeenCalledWith("open_labelling_recording_packed", { source: { kind: "dataset", id: "d2" } });
   });
 
   it("runs the active model, tells caught starts from false detections, and selects a false one to mark", async () => {
@@ -337,7 +337,7 @@ describe("LabellingPage", () => {
     appNavigation.openInLabelling({ datasetId: "d1", atMs: 600, select: { startMs: 400, endMs: 700 } });
     render(<LabellingPage />);
     await screen.findByRole("list", { name: "Recorded labels" });
-    expect(invoke).toHaveBeenCalledWith("open_labelling_recording", { source: { kind: "dataset", id: "d1" } });
+    expect(invoke).toHaveBeenCalledWith("open_labelling_recording_packed", { source: { kind: "dataset", id: "d1" } });
     expect(screen.getByText(/Selected 0\.400 s to 0\.700 s/)).toBeInTheDocument();
     expect(appNavigation.takeLabellingFocus()).toBeNull();
   });

@@ -293,6 +293,69 @@ pub fn open_labelling_recording(
     view(&pair, name, source)
 }
 
+/// [`open_labelling_recording`] in the background (never on the app's main thread, which froze the window while a long
+/// recording was read), packed as binary (`pack_recording`): a long recording was 36 MB of JSON for the page to parse.
+#[tauri::command]
+pub async fn open_labelling_recording_packed(
+    source: LabellingSource,
+    app: AppHandle,
+) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (pair, name) = load(&app, &source)?;
+        view(&pair, name, source).map(|recording| tauri::ipc::Response::new(pack_recording(&recording)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A recording as bytes for the page (`labellingApi.unpackRecording` reads it back):
+/// - a little-endian u32, the length of a JSON header; the header (the recording without its two streams' numbers, and
+///   for each stream its row count and column names); zero bytes up to a multiple of 8;
+/// - for each stream, `ppg` then `imu`: its times (f64 each, ms), then each column's values (f32 each, NaN for a blank
+///   cell), then zero bytes up to a multiple of 8.
+///
+/// The times keep full precision; the values fit in f32 exactly enough for the watch's (PPG counts under 2^24 and motion
+/// to 6-7 digits), at a quarter of the size of their text.
+pub fn pack_recording(recording: &LabellingRecording) -> Vec<u8> {
+    let shape = |s: &LabellingStream| {
+        serde_json::json!({
+            "rows": s.times_ms.len(),
+            "columns": s.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        })
+    };
+    let header = serde_json::json!({
+        "name": recording.name,
+        "source": recording.source,
+        "durationMs": recording.duration_ms,
+        "originNs": recording.origin_ns,
+        "ppg": shape(&recording.ppg),
+        "imu": shape(&recording.imu),
+        "labelIntervals": recording.label_intervals,
+        "manualIntervals": recording.manual_intervals,
+        "context": recording.context,
+    })
+    .to_string();
+    let pad = |out: &mut Vec<u8>| out.resize(out.len().div_ceil(8) * 8, 0);
+    let mut out = Vec::with_capacity(
+        header.len() + 16 + [&recording.ppg, &recording.imu].iter().map(|s| s.times_ms.len() * (8 + 4 * s.columns.len()) + 8).sum::<usize>(),
+    );
+    out.extend((header.len() as u32).to_le_bytes());
+    out.extend(header.as_bytes());
+    pad(&mut out);
+    for stream in [&recording.ppg, &recording.imu] {
+        for t in &stream.times_ms {
+            out.extend(t.to_le_bytes());
+        }
+        for column in &stream.columns {
+            for v in &column.values {
+                out.extend(v.map_or(f32::NAN, |v| v as f32).to_le_bytes());
+            }
+        }
+        pad(&mut out);
+    }
+    out
+}
+
 /// Saves the recording with these manual labels as a new recording in Model Lab, named after the source, which stays as it
 /// was. Its labels must be in the catalogue and at least one row must train on one, as for any recording added to Model Lab.
 /// The camera's hand landmarks saved inside a recording folder opened for labelling (an exported folder, or a Model Lab
@@ -1040,6 +1103,39 @@ pub async fn labelling_model_replay(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_packed_recording_holds_its_header_then_each_stream_s_times_and_values() {
+        let column = |name: &str, values: Vec<Option<f64>>| super::LabellingColumn { name: name.into(), values };
+        let recording = super::LabellingRecording {
+            name: "r".into(),
+            source: super::LabellingSource::Dataset { id: "d".into() },
+            duration_ms: 20.0,
+            origin_ns: "1000".into(),
+            ppg: super::LabellingStream { times_ms: vec![0.0, 40.5], columns: vec![column("ppg_green", vec![Some(2_224_000.0), None])] },
+            imu: super::LabellingStream { times_ms: vec![1.25], columns: vec![column("accel_x", vec![Some(0.018_093_1)]), column("gyro_x", vec![None])] },
+            label_intervals: vec![],
+            manual_intervals: vec![],
+            context: Default::default(),
+        };
+        let bytes = super::pack_recording(&recording);
+        let length = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+        let header: serde_json::Value = serde_json::from_slice(&bytes[4..4 + length]).unwrap();
+        assert_eq!(header["ppg"], serde_json::json!({"rows": 2, "columns": ["ppg_green"]}));
+        assert_eq!(header["imu"]["columns"], serde_json::json!(["accel_x", "gyro_x"]));
+        let mut at = (4 + length).div_ceil(8) * 8;
+        let f64_at = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let f32_at = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!((f64_at(at), f64_at(at + 8)), (0.0, 40.5));
+        at += 16;
+        assert_eq!(f32_at(at), 2_224_000.0);
+        assert!(f32_at(at + 4).is_nan(), "a blank cell");
+        at = (at + 8).div_ceil(8) * 8;
+        assert_eq!(f64_at(at), 1.25);
+        assert!((f64::from(f32_at(at + 8)) - 0.018_093_1).abs() < 1e-8);
+        assert!(f32_at(at + 12).is_nan());
+        assert_eq!(bytes.len(), (at + 16).div_ceil(8) * 8);
+    }
+
     #[test]
     fn haptics_csv_rows_are_read_and_bad_ones_skipped() {
         let found = super::parse_haptics(

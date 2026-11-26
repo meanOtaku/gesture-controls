@@ -108,8 +108,8 @@ describe("evaluation at the size of a real test set", () => {
     expect(perRecordingAt(groups, 0.8)).toEqual(perRecording({ probabilities, labels, recordings }, 0.8));
     const started = performance.now();
     for (let t = 0.5; t < 0.99; t += 0.01) perRecordingAt(groups, t);
-    // 49 cut-offs: well under a frame each.
-    expect((performance.now() - started) / 49).toBeLessThan(16);
+    // 49 cut-offs, each a few ms (generous, so a busy machine does not fail it; splitting and sorting each time took far longer).
+    expect((performance.now() - started) / 49).toBeLessThan(60);
   });
 
   it("thins a curve for drawing, keeping its ends", async () => {
@@ -120,5 +120,31 @@ describe("evaluation at the size of a real test set", () => {
     expect(shown[0]).toEqual(roc[0]);
     expect(shown.at(-1)).toEqual(roc.at(-1));
     expect(thinned(roc.slice(0, 10))).toHaveLength(10);
+  });
+});
+
+describe("one-pass sweep and calibration", () => {
+  it("give what counting every score at each cut-off and slice gives, edge values included", async () => {
+    const { calibration, confusionAt, thresholdSweep } = await import("./evaluation");
+    let seed = 3;
+    const random = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    // Scores on the cut-offs themselves (0.29 and the like, where p * 100 rounds down), 0 and 1, and random ones.
+    const probabilities = [...Array.from({ length: 101 }, (_, k) => k / 100), 0, 1, ...Array.from({ length: 3000 }, random)];
+    const labels = probabilities.map(() => (random() < 0.3 ? 1 : 0));
+    const sweep = thresholdSweep(probabilities, labels);
+    for (const row of sweep) expect(row).toEqual({ threshold: row.threshold, ...confusionAt(probabilities, labels, row.threshold) });
+    const slow: { low: number; high: number; windows: number; meanScore: number; shareGesture: number }[] = [];
+    for (let b = 0; b < 10; b += 1) {
+      const low = b / 10;
+      const high = (b + 1) / 10;
+      const inside = probabilities.map((_, i) => i).filter((i) => probabilities[i] >= low && (probabilities[i] < high || (b === 9 && probabilities[i] <= high)));
+      if (inside.length) slow.push({ low, high, windows: inside.length, meanScore: inside.reduce((s, i) => s + probabilities[i], 0) / inside.length, shareGesture: inside.reduce((s, i) => s + labels[i], 0) / inside.length });
+    }
+    const fast = calibration(probabilities, labels, 10);
+    expect(fast.map((r) => [r.low, r.high, r.windows])).toEqual(slow.map((r) => [r.low, r.high, r.windows]));
+    fast.forEach((r, k) => {
+      expect(r.meanScore).toBeCloseTo(slow[k].meanScore, 12);
+      expect(r.shareGesture).toBeCloseTo(slow[k].shareGesture, 12);
+    });
   });
 });

@@ -97,10 +97,41 @@ export function prCurve(probabilities: number[], labels: number[]): { points: Po
 
 /** Precision, recall, F1 and false alarm rate at every cut-off from 0.05 to 0.95. */
 export function thresholdSweep(probabilities: number[], labels: number[]) {
+  // One pass: each score counted at the highest step it reaches (exactly as `p >= step / 100`), then summed from the
+  // top, rather than counting every score again at each of the 91 cut-offs.
+  const passed = { gesture: new Array<number>(102).fill(0), other: new Array<number>(102).fill(0) };
+  let positives = 0;
+  probabilities.forEach((p, i) => {
+    let step = Math.min(100, Math.max(-1, Math.floor(p * 100)));
+    if (step < 100 && (step + 1) / 100 <= p) step += 1;
+    if (step >= 0 && step / 100 > p) step -= 1;
+    const kind = labels[i] === 1 ? passed.gesture : passed.other;
+    kind[step + 1] += 1;
+    if (labels[i] === 1) positives += 1;
+  });
+  const negatives = labels.length - positives;
+  // Scores at or above each step, from the top.
+  const atOrAbove = (counts: number[]) => {
+    const out = new Array<number>(102).fill(0);
+    for (let k = 100; k >= -1; k -= 1) out[k + 1] = counts[k + 1] + (k < 100 ? out[k + 2] : 0);
+    return out;
+  };
+  const tpAt = atOrAbove(passed.gesture);
+  const fpAt = atOrAbove(passed.other);
   const rows = [];
   for (let step = 5; step <= 95; step += 1) {
-    const threshold = step / 100;
-    rows.push({ threshold, ...confusionAt(probabilities, labels, threshold) });
+    const tp = tpAt[step + 1];
+    const fp = fpAt[step + 1];
+    const fn = positives - tp;
+    const tn = negatives - fp;
+    const precision = tp + fp > 0 ? tp / (tp + fp) : 0;
+    const recall = tp + fn > 0 ? tp / (tp + fn) : 0;
+    rows.push({
+      threshold: step / 100, tp, fp, fn, tn, precision, recall,
+      f1: precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0,
+      falseAlarmRate: fp + tn > 0 ? fp / (fp + tn) : 0,
+      accuracy: labels.length > 0 ? (tp + tn) / labels.length : 0,
+    });
   }
   return rows;
 }
@@ -119,17 +150,23 @@ export function histogram(probabilities: number[], labels: number[], bins = 20) 
 
 /** Reliability: in each slice of scores, the average score and the share of windows that really were the gesture. Empty slices are left out. */
 export function calibration(probabilities: number[], labels: number[], bins = 10) {
+  // One pass, each score put in its slice (as `low <= p < high`, the last slice taking 1 too).
+  const windows = new Array<number>(bins).fill(0);
+  const scoreSum = new Array<number>(bins).fill(0);
+  const gestureSum = new Array<number>(bins).fill(0);
+  probabilities.forEach((p, i) => {
+    if (!(p >= 0 && p <= 1)) return;
+    let b = Math.min(bins - 1, Math.max(0, Math.floor(p * bins)));
+    while (b > 0 && p < b / bins) b -= 1;
+    while (b < bins - 1 && p >= (b + 1) / bins) b += 1;
+    windows[b] += 1;
+    scoreSum[b] += p;
+    gestureSum[b] += labels[i];
+  });
   const rows: { low: number; high: number; meanScore: number; shareGesture: number; windows: number }[] = [];
   for (let b = 0; b < bins; b += 1) {
-    const low = b / bins;
-    const high = (b + 1) / bins;
-    const inside = probabilities.map((p, i) => i).filter((i) => probabilities[i] >= low && (probabilities[i] < high || (b === bins - 1 && probabilities[i] <= high)));
-    if (inside.length === 0) continue;
-    rows.push({
-      low, high, windows: inside.length,
-      meanScore: inside.reduce((sum, i) => sum + probabilities[i], 0) / inside.length,
-      shareGesture: inside.reduce((sum, i) => sum + labels[i], 0) / inside.length,
-    });
+    if (windows[b] === 0) continue;
+    rows.push({ low: b / bins, high: (b + 1) / bins, windows: windows[b], meanScore: scoreSum[b] / windows[b], shareGesture: gestureSum[b] / windows[b] });
   }
   return rows;
 }

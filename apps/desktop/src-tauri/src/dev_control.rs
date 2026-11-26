@@ -130,6 +130,42 @@ fn training(app: &AppHandle, route: &str, path: &str) -> Option<(u16, String)> {
             let bytes = serde_json::to_string(&list).map_err(|e| e.to_string())?.len();
             Ok(serde_json::json!({ "listMs": listed, "recordings": list.len(), "listBytes": bytes, "sameSessionsMs": sessions }))
         })()),
+        // How long the Labelling page's and Inspect's calls take for one recording or model, in ms.
+        "/time/labelling" => json((|| {
+            let id = query(path, "dataset").ok_or("give dataset=<recording id>")?.to_string();
+            let source = || crate::labelling::LabellingSource::Dataset { id: id.clone() };
+            let mut times = serde_json::Map::new();
+            let started = std::time::Instant::now();
+            let opened = crate::labelling::open_labelling_recording(source(), app.clone())?;
+            times.insert("openMs".into(), (started.elapsed().as_millis() as u64).into());
+            times.insert("openBytes".into(), serde_json::to_string(&opened).map_err(|e| e.to_string())?.len().into());
+            let started = std::time::Instant::now();
+            let packed = crate::labelling::pack_recording(&opened).len();
+            times.insert("packMs".into(), (started.elapsed().as_millis() as u64).into());
+            times.insert("packedBytes".into(), packed.into());
+            let started = std::time::Instant::now();
+            let _ = crate::labelling::labelling_camera_evidence(source(), app.clone());
+            times.insert("cameraMs".into(), (started.elapsed().as_millis() as u64).into());
+            let started = std::time::Instant::now();
+            let _ = crate::labelling::labelling_haptics(source(), app.clone());
+            times.insert("hapticsMs".into(), (started.elapsed().as_millis() as u64).into());
+            if query(path, "replay") != Some("1") {
+                return Ok(serde_json::Value::Object(times));
+            }
+            let started = std::time::Instant::now();
+            let replay = tauri::async_runtime::block_on(crate::labelling::labelling_model_replay(source(), app.clone()));
+            times.insert("replayMs".into(), (started.elapsed().as_millis() as u64).into());
+            times.insert("replayBytes".into(), replay.ok().and_then(|r| serde_json::to_string(&r).ok()).map_or(0, |s| s.len()).into());
+            Ok(serde_json::Value::Object(times))
+        })()),
+        "/time/inspect" => json((|| {
+            let id = query(path, "id").ok_or("give id=<model version>")?;
+            let started = std::time::Instant::now();
+            let view = app.state::<crate::label_runtime::LabelRuntimeHost>().inspect_model(app, id, query(path, "output"))?;
+            let ms = started.elapsed().as_millis();
+            let bytes = serde_json::to_string(&view).map_err(|e| e.to_string())?.len();
+            Ok(serde_json::json!({ "inspectMs": ms, "bytes": bytes }))
+        })()),
         "/train/status" => json(
             serde_json::to_value(label_training::get_label_training_status(app.state()))
                 .map_err(|e| e.to_string()),

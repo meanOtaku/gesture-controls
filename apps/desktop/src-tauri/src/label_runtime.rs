@@ -1985,14 +1985,19 @@ pub fn delete_label_history(
     host.delete_label_history(&app, &label)
 }
 
+/// Off the app's main thread: an inspection is several MB to read, and a plain command would hold up the window.
 #[tauri::command]
-pub fn inspect_label_model(
+pub async fn inspect_label_model(
     app: AppHandle,
-    host: State<'_, LabelRuntimeHost>,
     id: String,
     output: Option<String>,
 ) -> Result<ModelInspectionView, String> {
-    host.inspect_model(&app, &id, output.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<LabelRuntimeHost>()
+            .inspect_model(&app, &id, output.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Whether each running model can catch a gesture now (see [`LabelRuntimeHost::readiness`]).
@@ -2021,9 +2026,15 @@ pub fn import_label_model(
     host.import_bundle(&app, &path)
 }
 
+/// Off the app's main thread, as Model Lab asks every second: a plain command runs on it and holds up the window.
 #[tauri::command]
-pub fn list_label_models(app: AppHandle, host: State<'_, LabelRuntimeHost>) -> Vec<LabelModelView> {
-    host.list_models(LabelRuntimeHost::model_lab_dir(&app).ok().as_deref())
+pub async fn list_label_models(app: AppHandle) -> Vec<LabelModelView> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<LabelRuntimeHost>()
+            .list_models(LabelRuntimeHost::model_lab_dir(&app).ok().as_deref())
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]

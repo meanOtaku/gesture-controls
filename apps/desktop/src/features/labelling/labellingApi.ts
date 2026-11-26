@@ -39,8 +39,40 @@ export type ExportTarget = { kind: "folder"; parent: string; name: string } | { 
 
 const toIntervals = (spans: Span[]) => spans.map(({ startMs, endMs, label }) => ({ startMs, endMs, label }));
 
-export function openLabellingRecording(source: LabellingSource): Promise<LabellingRecording> {
-  return invoke<LabellingRecording>("open_labelling_recording", { source });
+/** Opens a recording for labelling: read in the background and sent packed (`unpackRecording`), as a long recording was
+ * tens of MB of JSON that froze the page while it was parsed. */
+export async function openLabellingRecording(source: LabellingSource): Promise<LabellingRecording> {
+  const bytes = await invoke<ArrayBuffer | Uint8Array | number[] | LabellingRecording>("open_labelling_recording_packed", { source });
+  // A recording already as an object (a stand-in for the desktop) is taken as it is.
+  if (!(bytes instanceof ArrayBuffer) && !(bytes instanceof Uint8Array) && !Array.isArray(bytes)) return bytes;
+  return unpackRecording(bytes);
+}
+
+/** A recording from `labelling::pack_recording`'s bytes: a JSON header, then each stream's f64 times and f32 columns. */
+export function unpackRecording(raw: ArrayBuffer | Uint8Array | number[]): LabellingRecording {
+  const bytes = raw instanceof Uint8Array ? raw : raw instanceof ArrayBuffer ? new Uint8Array(raw) : Uint8Array.from(raw);
+  // Typed views need their own aligned buffer when the bytes sit at an odd offset in a larger one.
+  const buffer = bytes.byteOffset % 8 === 0 ? bytes.buffer : bytes.slice().buffer;
+  const base = bytes.byteOffset % 8 === 0 ? bytes.byteOffset : 0;
+  const length = new DataView(buffer, base, 4).getUint32(0, true);
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, base + 4, length)));
+  let at = base + Math.ceil((4 + length) / 8) * 8;
+  const stream = (shape: { rows: number; columns: string[] }): LabellingStream => {
+    const timesMs = Array.from(new Float64Array(buffer, at, shape.rows));
+    at += shape.rows * 8;
+    const columns = shape.columns.map((name) => {
+      const raw32 = new Float32Array(buffer, at, shape.rows);
+      at += shape.rows * 4;
+      const values: (number | null)[] = new Array(shape.rows);
+      for (let i = 0; i < shape.rows; i += 1) values[i] = Number.isNaN(raw32[i]) ? null : raw32[i];
+      return { name, values };
+    });
+    at = base + Math.ceil((at - base) / 8) * 8;
+    return { timesMs, columns };
+  };
+  const ppg = stream(header.ppg);
+  const imu = stream(header.imu);
+  return { ...header, ppg, imu } as LabellingRecording;
 }
 
 /** The camera's hand landmarks saved inside the opened folder (an exported recording), or null when it holds none. */
