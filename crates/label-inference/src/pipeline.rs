@@ -394,7 +394,9 @@ impl LabelPipeline {
         // for the trees.
         let pulse_ns = u64::from(model.input.window_ms) * NS_PER_MS;
         let motion_ns = match model.kind {
-            ModelKind::Cnn | ModelKind::CnnMedian | ModelKind::CnnV2 => model.cnn_grid.span_ns(),
+            ModelKind::Cnn | ModelKind::CnnMedian | ModelKind::CnnV2 | ModelKind::CnnV3 => {
+                model.cnn_grid.span_ns()
+            }
             ModelKind::PpgImu => model.motion_grid.span_ns(),
             ModelKind::PpgOnly => 0,
         };
@@ -623,6 +625,9 @@ impl LabelPipeline {
         for sample in pending {
             // The model's inputs, from the samples' own timestamps, for a decision at this sample: what the trainer computes.
             let inputs = match (motion_through, sample.watch_ns, cnn_scaling) {
+                (Some(_), Some(at), Some(_)) if model.kind == crate::inputs::ModelKind::CnnV3 => {
+                    cnn_input::inputs_v3(&motion, &pulse_on_watch, at)
+                }
                 (Some(_), Some(at), Some(_)) if model.kind == crate::inputs::ModelKind::CnnV2 => {
                     cnn_input::inputs_v2_on(model.cnn_grid, &motion, &pulse_on_watch, at)
                 }
@@ -671,7 +676,7 @@ pub(crate) mod tests {
     use crate::model::tests::{
         expected, expected_cnn, expected_cnn_v2, expected_cnn_v2_25hz, expected_median_cnn,
         expected_median_cnn_100hz, expected_motion, expected_motion_100hz, loaded, loaded_cnn,
-        loaded_cnn_v2, loaded_cnn_v2_25hz, loaded_median_cnn, loaded_median_cnn_100hz,
+        loaded_cnn_v2, loaded_cnn_v2_25hz, loaded_cnn_v3, expected_cnn_v3, loaded_median_cnn, loaded_median_cnn_100hz,
         loaded_motion, loaded_motion_100hz,
     };
 
@@ -1097,6 +1102,14 @@ pub(crate) mod tests {
         assert_eq!(model.kind, crate::inputs::ModelKind::CnnV2);
         assert_eq!(model.cnn_grid, pinch_inference::cnn_input::CnnGrid::HZ_25);
         scores_the_live_streams(&model, expected_cnn_v2_25hz());
+    }
+
+    #[test]
+    fn a_v3_cnn_scores_the_live_streams_as_the_trainer_did() {
+        let model = loaded_cnn_v3();
+        assert_eq!(model.kind, crate::inputs::ModelKind::CnnV3);
+        assert_eq!(model.cnn_grid, pinch_inference::cnn_input::V3_GRID);
+        scores_the_live_streams(&model, expected_cnn_v3());
     }
 
     fn scores_the_live_streams(

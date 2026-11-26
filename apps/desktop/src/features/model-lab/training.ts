@@ -42,11 +42,17 @@ export const PULSE_MODEL = {
 } as const;
 
 /** The trainer backend: the trees (the default) or the CNN. */
-export type TrainMethod = "ppg-onset-trees" | "ppg-imu-cnn" | "ppg-imu-cnn-v2";
+export type TrainMethod = "ppg-onset-trees" | "ppg-imu-cnn" | "ppg-imu-cnn-v2" | "ppg-imu-cnn-v3";
 export const TREES_METHOD: TrainMethod = "ppg-onset-trees";
 export const CNN_METHOD: TrainMethod = "ppg-imu-cnn";
 /** The v2 CNN, a model type of its own beside the CNN (docs/research/artifacts/pinch-cnn-v2-2026-11). */
 export const CNN_V2_METHOD: TrainMethod = "ppg-imu-cnn-v2";
+/** The v3 CNN: many gestures from your recordings and other people's (docs/architecture/cnn-v3-design.md). */
+export const CNN_V3_METHOD: TrainMethod = "ppg-imu-cnn-v3";
+/** The models that learn several gestures in one network. */
+export const learnsSeveral = (method: TrainMethod) => method === CNN_V2_METHOD || method === CNN_V3_METHOD;
+/** How many gestures each can learn at once (`MAX_GESTURES` and `MAX_GESTURES_V3` in `label_training.rs`). */
+export const MAX_GESTURES_OF: Partial<Record<TrainMethod, number>> = { "ppg-imu-cnn-v2": 6, "ppg-imu-cnn-v3": 64 };
 
 /** The CNN the app can train instead of the trees: what it reads, the steps it takes, and what the research measured. */
 export const CNN_MODEL = {
@@ -98,6 +104,30 @@ export const CNN_V2_MODEL = {
   research: { liveCaught: 13, live: 20, movingCaught: 80, moving: 102, everydayFalsePerHour: 0, baselineLiveCaught: 7, baselineMovingCaught: 58, baselineFalsePerHour: 14.8 },
 } as const;
 
+/** The v3 CNN: v2's branches on 1.5 s scaled against itself, a pulse-present input gating the pulse branch, and no limit of
+ * six gestures, so other people's motion-only recordings train it too. */
+export const CNN_V3_MODEL = {
+  name: "CNN v3 many-gesture model",
+  tagline: "One network for many gestures, trained on your recordings and other people's, with or without pulse.",
+  summary:
+    "Reads the last 1.5 s of accelerometer, gyroscope and pulse, each scaled against that window's own median and spread, plus the accelerometer's jerk envelope and whether the pulse was measured. Each sensor has its own small network as in CNN v2, but the pulse network's say is switched off when there is no pulse, so recordings with motion only, such as OpenWatch, can teach it too. It learns every gesture you tick, not at most six, and labels can be merged into one gesture, such as your snap and OpenWatch's.",
+  trainingNote:
+    "Tick the gestures to learn, and merge labels that are the same gesture from another dataset into yours. A gesture learnt only from other people has not been tested on your wrist: record 10-20 of your own, sealed, before a recipe uses it. Training needs PyTorch, as the other CNNs do.",
+  stages: [
+    { title: "Motion, pulse and jerk", detail: "Accelerometer, gyroscope, pulse and the jerk envelope, on one 100 Hz grid" },
+    { title: "Scaled to itself", detail: "Each channel against the median and spread of its own 1.5 s, then squashed to 0-1" },
+    { title: "Pulse present?", detail: "An 11th channel: 1 where the pulse was measured, 0 where it was not" },
+    { title: "One branch per sensor", detail: "As CNN v2; the pulse branch is multiplied by pulse-present; three networks averaged" },
+    { title: "Many gestures", detail: "A softmax over nothing and every gesture ticked" },
+    { title: "Peak trigger", detail: "Fires when the vote falls back after reaching the cut-off" },
+  ],
+  inputs: 1650,
+  networks: 3,
+  /** The offline test (docs/research/artifacts/cnn-v3-step-a-2026-11): snaps caught at 2 false activations an hour, against
+   * CNN v2's, and OpenWatch gestures named right on people it never saw. */
+  research: { snapCaught: 0.9, baselineSnapCaught: 0.77, otherPeopleTop1: 0.34, gestures: 55 },
+} as const;
+
 /** The CNN as it was first trained: the same network, scaled by a rolling mean and deviation, which motion upsets. */
 const ROLLING_CNN_MODEL: ModelDescription = {
   name: "CNN gesture-start model (rolling scaling)",
@@ -124,6 +154,7 @@ export function modelDescription(kind: unknown): ModelDescription | null {
     case "ppg_multiscale_onset": return PULSE_ONLY_MODEL;
     case "ppg_imu_cnn_median": return CNN_MODEL;
     case "ppg_imu_cnn_v2": return CNN_V2_MODEL;
+    case "ppg_imu_cnn_v3": return CNN_V3_MODEL;
     case "ppg_imu_cnn": return ROLLING_CNN_MODEL;
     default: return null;
   }
@@ -150,6 +181,8 @@ export interface TrainRequest {
   gestures?: string[];
   /** CNN v2 only: the rate its grid reads at, one of `V2_RATES`; absent trains at the watch's 100 Hz. */
   motionHz?: number;
+  /** CNN v3 only: labels that train as one of its gestures, by that gesture (`snap_fingers: ["ow_snap"]`). */
+  merge?: Record<string, string[]>;
 }
 
 /** The rates a CNN v2 can be trained at (`V2_RATES` in `label_training.rs`), the default first. */
@@ -397,6 +430,8 @@ export function buildRequest(input: {
   gestures?: string[];
   /** Only for CNN v2: the rate to train at; the default (100 Hz) is not sent. */
   motionHz?: number;
+  /** Only for CNN v3: labels that train as each gesture. */
+  merge?: Record<string, string[]>;
 }): TrainRequest {
   const role = (label: string): OtherRole => input.roles[label] ?? "negative";
   return {
@@ -406,13 +441,24 @@ export function buildRequest(input: {
     excludes: input.others.filter((label) => role(label) === "exclude"),
     ...(input.research ? { research: true } : {}),
     ...(input.labelOffsetMs ? { labelOffsetMs: input.labelOffsetMs } : {}),
-    ...(input.method === CNN_METHOD || input.method === CNN_V2_METHOD ? { method: input.method } : {}),
+    ...(input.method === CNN_METHOD || input.method === CNN_V2_METHOD || input.method === CNN_V3_METHOD ? { method: input.method } : {}),
     ...(input.hardNegatives ? { hardNegatives: true } : {}),
     ...(input.method === CNN_METHOD && input.stages?.length ? { stages: input.stages } : {}),
-    ...(input.method === CNN_V2_METHOD && input.gestures?.length ? { gestures: [...input.gestures] } : {}),
+    ...(input.method !== undefined && learnsSeveral(input.method) && input.gestures?.length ? { gestures: [...input.gestures] } : {}),
+    ...(input.method === CNN_V3_METHOD && mergedOf(input.merge, input.gestures ?? [], input.label) ? { merge: mergedOf(input.merge, input.gestures ?? [], input.label) } : {}),
     ...(input.method === CNN_V2_METHOD && input.startFrom && !input.gestures?.length ? { startFrom: input.startFrom } : {}),
     ...(input.method === CNN_V2_METHOD && input.motionHz !== undefined && input.motionHz !== V2_DEFAULT_RATE ? { motionHz: input.motionHz } : {}),
   };
+}
+
+/** The merges that apply: for gestures being learnt, the labels that are not gestures themselves; undefined for none. */
+export function mergedOf(merge: Record<string, string[]> | undefined, gestures: string[], label: string): Record<string, string[]> | undefined {
+  const learning = [label, ...gestures];
+  const kept = Object.entries(merge ?? {})
+    .filter(([gesture]) => learning.includes(gesture))
+    .map(([gesture, labels]) => [gesture, labels.filter((l) => !learning.includes(l))] as const)
+    .filter(([, labels]) => labels.length > 0);
+  return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
 const pct = (value: number) => `${Math.round(value * 100)}%`;

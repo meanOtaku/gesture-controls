@@ -75,7 +75,14 @@ def case(name, m, p, decisions):
         **{f"expected_v2_{hz}": [None if not np.isfinite(row).all() else [float(v) for v in row] for row in rows]
            for hz, rows in slower.items()},
         "expected_spike": [float(v) for v in C.spike(m[0], m[1], decisions, C.GATE_WINDOW_MS)],
+        # The v3 model's: 1.5 s scaled against itself with pulse-present, with the pulse and as if there were none.
+        "expected_v3": rows_of(C.inputs_v3(m[0], m[1], p[0], p[1], decisions)),
+        "expected_v3_no_pulse": rows_of(C.inputs_v3(m[0], m[1], p[0][:0], p[1][:0], decisions)),
     }
+
+
+def rows_of(x):
+    return [None if not np.isfinite(row).all() else [float(v) for v in row] for row in x]
 
 
 def build():
@@ -91,6 +98,7 @@ def build():
         "feature_names_v2": list(C.feature_names(100, envelope=True)),
         "feature_names_v2_25": list(C.feature_names(25, envelope=True)),
         "feature_names_v2_50": list(C.feature_names(50, envelope=True)),
+        "feature_names_v3": list(C.v3_feature_names()),
         "cases": [
             case("100 Hz motion, 25 Hz pulse, a tap", m, p, [p[0][200], p[0][280], p[0][300], between(p[0], 305), p[0][315]]),
             case("a gap of 320 ms in the pulse", gm, (gp[0][keep], gp[1][keep]), [gp[0][285], gp[0][305], gp[0][315]]),

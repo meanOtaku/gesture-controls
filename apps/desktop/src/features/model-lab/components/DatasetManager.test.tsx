@@ -313,3 +313,31 @@ describe("DatasetManager", () => {
     expect(props.onDelete).not.toHaveBeenCalled();
   });
 });
+
+describe("DatasetManager label columns per group", () => {
+  const settings = { groups: { "Manual Verified": { labelColumns: ["manual_label", "label"] } } };
+  const checked: DatasetSummary = { ...dataset, id: "m", group: "Manual Verified" };
+  const theirs: DatasetSummary = { ...dataset, id: "o", group: "openwatch" };
+
+  it("says what each group trains from, recorded labels by default", () => {
+    setup({ datasets: [checked, theirs, { ...dataset, id: "n" }], groupSettings: settings, onGroupColumns: vi.fn() });
+    expect(screen.getByText(/trains from hand labels, then recorded/)).toBeInTheDocument();
+    expect(screen.getAllByText(/trains from recorded labels/)).toHaveLength(2);
+  });
+
+  it("moves a group's setting with it when the group is renamed", async () => {
+    window.localStorage.setItem("recordingGroup.Manual Verified", "open");
+    const onGroup = vi.fn().mockResolvedValue(undefined);
+    const onGroupColumns = vi.fn().mockResolvedValue(undefined);
+    setup({ datasets: [checked], groupSettings: settings, onGroup, onGroupColumns });
+    expect(screen.getByRole("combobox", { name: "What Manual Verified trains from" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Rename group" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "New name for Manual Verified" }), { target: { value: "Checked" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    await waitFor(() => expect(onGroupColumns).toHaveBeenCalledTimes(2));
+    expect(onGroup).toHaveBeenCalledWith(["m"], "Checked");
+    expect(onGroupColumns).toHaveBeenNthCalledWith(1, "Checked", ["manual_label", "label"], true);
+    expect(onGroupColumns).toHaveBeenNthCalledWith(2, "Manual Verified", null, true);
+    window.localStorage.removeItem("recordingGroup.Manual Verified");
+  });
+});

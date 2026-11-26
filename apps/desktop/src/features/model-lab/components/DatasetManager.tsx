@@ -27,6 +27,7 @@ import { afterUndoWindow } from "../../../components/app/OperationFeedback";
 import { appNavigation } from "../../../shared/navigation/appNavigation";
 import { extraCopies, filterRecordings, groupNames, groupRecordings, MAX_GROUP_NAME, NO_FILTER, sessionCopies, type RecordingFilter, type SessionCopies } from "../recordingFilters";
 import { LabelSwatch } from "../../labels/labelColor";
+import { choiceFor, DEFAULT_CHOICE, LABEL_COLUMN_CHOICES, type GroupSettings, type LabelColumnsChoice } from "../labelColumns";
 import { formatTime } from "../labelModels";
 import { defaultTitle, labelsFromText, recordingName, recordingTitle } from "../recordingNames";
 import { datasetLabels, describeGaps, describeQuality, recordingDay, recordingNumber, sameDataAs, type DatasetLabel, type DatasetSummary } from "../types";
@@ -57,6 +58,10 @@ type DatasetManagerProps = {
   onSeal?: (ids: string[], sealed: boolean) => Promise<void>;
   /** Puts recordings in a group, or takes them out of theirs (`group` null). */
   onGroup?: (ids: string[], group: string | null) => Promise<void>;
+  /** What each group trains from (`get_group_settings`); null while unknown. */
+  groupSettings?: GroupSettings | null;
+  /** Sets the label columns a group trains from (null: back to recorded labels). */
+  onGroupColumns?: (group: string, columns: string[] | null, quiet?: boolean) => Promise<void>;
   /** Names a recording, or takes its name away (`name` null). */
   onRename?: (id: string, name: string | null) => Promise<void>;
   /** The Labels list, for each label's colour. */
@@ -163,7 +168,7 @@ function SessionCopiesFinder({ datasets, disabled, onDelete }: { datasets: Datas
 }
 
 /** Imports and manages recorded session CSVs. */
-export function DatasetManager({ desktopAvailable, datasets, loading, importing, error, pendingDeleteIds, onImport, onImportFolder, onConverted, onDelete, onSeal, onGroup, onRename, labels = [] }: DatasetManagerProps) {
+export function DatasetManager({ desktopAvailable, datasets, loading, importing, error, pendingDeleteIds, onImport, onImportFolder, onConverted, onDelete, onSeal, onGroup, onRename, groupSettings = null, onGroupColumns, labels = [] }: DatasetManagerProps) {
   const days = [...new Set(datasets.map(recordingDay))].sort();
   const allLabels = [...new Set(datasets.flatMap(datasetLabels))].filter(Boolean).sort();
   const sealedCount = datasets.filter((dataset) => dataset.sealed).length;
@@ -468,12 +473,14 @@ export function DatasetManager({ desktopAvailable, datasets, loading, importing,
                   {group.recordings.map(recordingItem)}
                 </ul>
               );
-              return group.name === null ? (
+              if (group.name === null) return (
                 <section key="" className="flex flex-col gap-2" aria-label="In no group">
-                  <h3 className="text-sm font-semibold">In no group <span className="font-normal text-muted-foreground">({<AnimatedNumber value={inGroup.length} />})</span></h3>
+                  <h3 className="text-sm font-semibold">In no group <span className="font-normal text-muted-foreground">({<AnimatedNumber value={inGroup.length} />}) · trains from {DEFAULT_CHOICE.text.toLowerCase()}</span></h3>
                   {list}
                 </section>
-              ) : (
+              );
+              const groupName = group.name;
+              return (
                 <RecordingGroupSection
                   key={group.name}
                   name={group.name}
@@ -488,7 +495,17 @@ export function DatasetManager({ desktopAvailable, datasets, loading, importing,
                     }
                     return next;
                   })}
-                  onRename={onGroup && ((name) => onGroup(datasets.filter((dataset) => dataset.group === group.name).map((dataset) => dataset.id), name))}
+                  onRename={onGroup && (async (name) => {
+                    await onGroup(datasets.filter((dataset) => dataset.group === groupName).map((dataset) => dataset.id), name);
+                    // What the group trains from goes with its name; ungrouped recordings train from recorded labels.
+                    const saved = groupSettings?.groups[groupName]?.labelColumns;
+                    if (onGroupColumns && saved) {
+                      if (name !== null) await onGroupColumns(name, saved, true);
+                      await onGroupColumns(groupName, null, true);
+                    }
+                  })}
+                  trainsFrom={choiceFor(groupSettings, groupName)}
+                  onTrainsFrom={onGroupColumns && groupSettings ? (columns) => onGroupColumns(groupName, columns) : undefined}
                 >
                   {list}
                 </RecordingGroupSection>
@@ -513,7 +530,7 @@ function readGroupOpen(name: string): boolean {
 }
 
 /** One named group of recordings, folded away until opened; whether it was left open is remembered. */
-function RecordingGroupSection({ name, count, total, allPicked, onPickAll, onRename, children }: {
+function RecordingGroupSection({ name, count, total, allPicked, onPickAll, onRename, trainsFrom = DEFAULT_CHOICE, onTrainsFrom, children }: {
   name: string;
   /** How many of its recordings are listed under the current search. */
   count: number;
@@ -522,6 +539,10 @@ function RecordingGroupSection({ name, count, total, allPicked, onPickAll, onRen
   onPickAll: (on: boolean) => void;
   /** Renames the group (null takes its recordings out of it). */
   onRename?: (name: string | null) => Promise<void>;
+  /** The label columns its recordings train from. */
+  trainsFrom?: LabelColumnsChoice;
+  /** Changes them (null: back to recorded labels). */
+  onTrainsFrom?: (columns: string[] | null) => Promise<void>;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(() => readGroupOpen(name));
@@ -544,7 +565,7 @@ function RecordingGroupSection({ name, count, total, allPicked, onPickAll, onRen
       <summary>
         <ChevronRightIcon className="advanced-chevron size-4" aria-hidden="true" />
         <span className="advanced-title">{name}</span>
-        <span className="advanced-summary">{count === total ? <><AnimatedNumber value={total} />{" recording"}{total === 1 ? "" : "s"}</> : <><AnimatedNumber value={count} />{" of "}<AnimatedNumber value={total} />{" match"}</>}</span>
+        <span className="advanced-summary">{count === total ? <><AnimatedNumber value={total} />{" recording"}{total === 1 ? "" : "s"}</> : <><AnimatedNumber value={count} />{" of "}<AnimatedNumber value={total} />{" match"}</>}{` · trains from ${trainsFrom.text.toLowerCase()}`}</span>
       </summary>
       {open && (
         <div className="flex flex-col gap-2 pt-2">
@@ -553,6 +574,27 @@ function RecordingGroupSection({ name, count, total, allPicked, onPickAll, onRen
               <Checkbox checked={allPicked} aria-label={`Choose every recording listed in ${name}`} onCheckedChange={(on) => onPickAll(Boolean(on))} />
               Choose every one listed
             </label>
+            {onTrainsFrom && (
+              <label className="flex items-center gap-2">
+                Trains from
+                <Select
+                  value={trainsFrom.id}
+                  onValueChange={(id) => {
+                    const choice = LABEL_COLUMN_CHOICES.find((c) => c.id === id);
+                    if (choice) void onTrainsFrom(choice.id === DEFAULT_CHOICE.id ? null : choice.columns);
+                  }}
+                >
+                  <SelectTrigger aria-label={`What ${name} trains from`} className="h-8 min-w-52">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[...LABEL_COLUMN_CHOICES, ...(LABEL_COLUMN_CHOICES.some((c) => c.id === trainsFrom.id) ? [] : [trainsFrom])].map((choice) => (
+                      <SelectItem key={choice.id} value={choice.id}>{choice.text}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </label>
+            )}
             {onRename && renaming === null && (
               <>
                 <Button type="button" size="sm" variant="ghost" onClick={() => setRenaming(name)}>Rename group</Button>

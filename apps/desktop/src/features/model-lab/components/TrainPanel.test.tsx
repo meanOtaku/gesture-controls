@@ -425,12 +425,27 @@ describe("TrainPanel training plan", () => {
     // Another model learns one gesture, and says so.
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "ppg-imu-cnn" } });
     await waitFor(() => expect(calls("plan_label_training").at(-1)?.[1]).not.toHaveProperty("request.gestures"));
-    expect(screen.getByText(/Only CNN v2 learns several gestures in one model/)).toBeInTheDocument();
+    expect(screen.getByText(/Only CNN v2 and v3 learn several gestures in one model/)).toBeInTheDocument();
     // Unticking the first makes the next one the target.
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "ppg-imu-cnn-v2" } });
     choose("snap");
     await waitFor(() => expect(calls("plan_label_training").at(-1)?.[1]).toMatchObject({ request: { label: "idle" } }));
     expect(calls("plan_label_training").at(-1)?.[1]).not.toHaveProperty("request.gestures");
+  });
+
+  it("learns gestures in one CNN v3 with a label merged into one of them, which then needs no role", async () => {
+    setup();
+    choose("snap");
+    choose("idle");
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "ppg-imu-cnn-v3" } });
+    const merged = await screen.findByRole("region", { name: "Merged labels" });
+    fireEvent.click(within(merged).getByRole("button", { name: "Labels that train as snap" }));
+    fireEvent.click(await screen.findByRole("option", { name: /walking/i }));
+    await waitFor(() => expect(calls("plan_label_training").at(-1)?.[1]).toEqual({
+      request: { label: "snap", datasetIds: ["s1", "s2", "i1", "i2"], negatives: [], excludes: [], method: "ppg-imu-cnn-v3", gestures: ["idle"],
+                 merge: { snap: ["walking"] } },
+    }));
+    expect(screen.queryByLabelText("Role of walking")).toBeNull();
   });
 
   it("names each gesture's model and shows the confusion matrices when a multi-gesture model is trained", async () => {

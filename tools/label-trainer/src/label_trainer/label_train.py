@@ -47,7 +47,7 @@ from typing import Any
 import numpy as np
 
 from . import cnn_input, imu_onset, ppg_onset, steadiness, trees
-from .csv_io import Recording, load_recording, repair_millisecond_ppg_timestamps, shift_labels
+from .csv_io import HAND_THEN_RECORDED, LABEL_COLUMNS, Recording, load_recording, repair_millisecond_ppg_timestamps, shift_labels
 from .events import Policy, detect, summarise
 
 # scikit-learn 1.9 warns once per parallel task while ExtraTrees trains and scores its trees on every core: harmless, and it
@@ -63,9 +63,12 @@ CNN_BACKEND = "ppg-imu-cnn"
 # (docs/research/artifacts/pinch-cnn-v2-2026-11). It needs PyTorch, and reads motion at 100 Hz unless the spec names
 # 25 or 50 (`motionHz`, `cnn_input.V2_RATES`).
 CNN_V2_BACKEND = "ppg-imu-cnn-v2"
-BACKENDS = (BACKEND, CNN_BACKEND, CNN_V2_BACKEND)
+# The v3 CNN (`cnn_v3.py`): many gestures in one network, from your recordings and other people's (often with no pulse).
+CNN_V3_BACKEND = "ppg-imu-cnn-v3"
+BACKENDS = (BACKEND, CNN_BACKEND, CNN_V2_BACKEND, CNN_V3_BACKEND)
 CNN_PREPROCESSING = "ppg_imu_cnn_median"
 CNN_V2_PREPROCESSING = "ppg_imu_cnn_v2"
+CNN_V3_PREPROCESSING = "ppg_imu_cnn_v3"
 # The v2 gate's level: this quantile of `cnn_input.spike` at the training recordings' pinch moments (those the CNN learns
 # as starts), so that 90% of them pass. On the research test set it removed every everyday false activation and no pinch.
 GATE_QUANTILE = 0.10
@@ -81,6 +84,8 @@ OVERLAY_COPIES = 2
 CNN_MATCH_EARLIEST_MS = 100
 OVERLAY_SCALE = (0.5, 1.0)
 CNN_WINDOW_MS = 11_000
+CNN_V3_WINDOW_MS = 1_500        # the v3 CNN's 1.5 s, scaled against itself
+CNN_V3_MIN_SAMPLES = 1          # the pulse is optional to it, so one sample is enough (the runtime's `CNN_V3_MIN_SAMPLES`)
 PPG_SOURCES = ("watchPpg",)
 MOTION_SOURCES = ("watchPpg", "watchOrientation")
 SOURCES = MOTION_SOURCES                # what a spec that names none trains
@@ -197,6 +202,12 @@ class Spec:
     # The v2 CNN only: the gestures one network learns together (`multi_gesture.run_multi`), `target` the first of them.
     # Empty: one gesture, `target`.
     classes: tuple[str, ...] = ()
+    # The label columns each recording trains from, in order (the desktop's `group_settings`, by the recording's group).
+    # A recording not named trains from its hand label, then its recorded one, as every spec did before.
+    label_columns: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # The v3 CNN only: labels that train as another gesture's output, by that gesture (`snap_fingers: (ow_snap,)`). They are
+    # renamed to it when the recordings are read (`load_spec_recordings`).
+    merge: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def match_window_ms(self) -> tuple[int, int]:
@@ -223,12 +234,17 @@ class Spec:
     @property
     def cnn(self) -> bool:
         """Whether this is a CNN (the first or v2) rather than the trees."""
-        return self.backend in (CNN_BACKEND, CNN_V2_BACKEND)
+        return self.backend in (CNN_BACKEND, CNN_V2_BACKEND, CNN_V3_BACKEND)
 
     @property
     def cnn_v2(self) -> bool:
         """Whether this is the v2 CNN."""
         return self.backend == CNN_V2_BACKEND
+
+    @property
+    def cnn_v3(self) -> bool:
+        """Whether this is the v3 CNN."""
+        return self.backend == CNN_V3_BACKEND
 
     @property
     def motion(self) -> bool:
@@ -244,6 +260,8 @@ class Spec:
 
     @property
     def feature_names(self) -> tuple[str, ...]:
+        if self.cnn_v3:
+            return cnn_input.v3_feature_names()
         if self.cnn:
             return cnn_input.feature_names(self.motion_hz, envelope=self.cnn_v2)
         return ppg_onset.FEATURE_NAMES + imu_onset.FEATURE_NAMES if self.motion else ppg_onset.FEATURE_NAMES
@@ -262,7 +280,7 @@ def parse_spec(raw: dict[str, Any]) -> Spec:
     sources = tuple(raw.get("sources", SOURCES))
     if sources not in PREPROCESSING:
         raise TrainingRefused(f"the model reads the pulse sensor and motion {list(MOTION_SOURCES)}, or the pulse sensor alone {list(PPG_SOURCES)}, not {list(sources)}")
-    if backend in (CNN_BACKEND, CNN_V2_BACKEND) and sources != MOTION_SOURCES:
+    if backend in (CNN_BACKEND, CNN_V2_BACKEND, CNN_V3_BACKEND) and sources != MOTION_SOURCES:
         raise TrainingRefused(f"the CNN reads the pulse sensor and motion {list(MOTION_SOURCES)}, not {list(sources)}")
     recordings = {rid: Path(path) for rid, path in raw.get("recordings", {}).items()}
     train, evaluation = list(raw.get("train", [])), list(raw.get("evaluation", []))
@@ -294,14 +312,21 @@ def parse_spec(raw: dict[str, Any]) -> Spec:
         if len({rid in train for rid in members}) > 1:
             raise TrainingRefused(f"the recordings of one session ({', '.join(sorted(members))}) are split between training and evaluation")
     motion_hz = raw.get("motionHz", imu_onset.MOTION_HZ)
-    rates = cnn_input.V2_RATES if backend == CNN_V2_BACKEND else tuple(sorted(imu_onset.GRIDS))
+    rates = (cnn_input.V2_RATES if backend == CNN_V2_BACKEND else (cnn_input.V3_HZ,) if backend == CNN_V3_BACKEND
+             else tuple(sorted(imu_onset.GRIDS)))
     if isinstance(motion_hz, bool) or motion_hz not in rates:
         raise TrainingRefused(f"motionHz must be one of {list(rates)} for this model, got {motion_hz!r}")
     decide_from_ns = raw.get("decideFromNs", {}) or {}
     if not isinstance(decide_from_ns, dict) or any(rid not in recordings or isinstance(t, bool) or not isinstance(t, int) for rid, t in decide_from_ns.items()):
         raise TrainingRefused("decideFromNs must give recordings of the spec a whole number of nanoseconds")
+    label_columns = raw.get("labelColumns", {}) or {}
+    if not isinstance(label_columns, dict) or any(
+            rid not in recordings or not isinstance(cols, list) or not cols or len(set(cols)) != len(cols)
+            or any(c not in LABEL_COLUMNS for c in cols) for rid, cols in label_columns.items()):
+        raise TrainingRefused(f"labelColumns must give recordings of the spec one or more of {list(LABEL_COLUMNS)}, each once")
     start_from = parse_start_from(raw.get("startFrom"), backend, stages)
     classes = parse_gestures(raw.get("gestures"), backend, target, start_from, stages)
+    merge = parse_merge(raw.get("merge"), backend, classes)
     return Spec(
         classes=classes,
         start_from=start_from,
@@ -323,6 +348,8 @@ def parse_spec(raw: dict[str, Any]) -> Spec:
         sessions={str(rid): str(session) for rid, session in sessions.items()},
         decide_from_ns={str(rid): int(t) for rid, t in decide_from_ns.items()},
         motion_hz=int(motion_hz),
+        label_columns={str(rid): tuple(cols) for rid, cols in label_columns.items()},
+        merge=merge,
     )
 
 
@@ -334,18 +361,37 @@ def parse_gestures(raw: Any, backend: str, target: str, start_from: StartFrom | 
     """A spec's gestures for one multi-gesture network, checked: the v2 CNN only, 2 to MAX_GESTURES different labels with
     the target first, trained from scratch at once."""
     if raw is None:
+        if backend == CNN_V3_BACKEND:
+            raise TrainingRefused("the v3 CNN is told which gestures it learns")
         return ()
-    if backend != CNN_V2_BACKEND:
-        raise TrainingRefused("only the v2 CNN can learn several gestures in one model")
+    if backend not in (CNN_V2_BACKEND, CNN_V3_BACKEND):
+        raise TrainingRefused("only the v2 and v3 CNNs can learn several gestures in one model")
     if not isinstance(raw, list) or not all(isinstance(g, str) and g for g in raw) or len(set(raw)) != len(raw):
         raise TrainingRefused("gestures must be different label names")
-    if not 2 <= len(raw) <= MAX_GESTURES:
-        raise TrainingRefused(f"a multi-gesture model learns 2 to {MAX_GESTURES} gestures, not {len(raw)}")
+    from . import cnn_v3
+
+    lowest, most = (1, cnn_v3.MAX_GESTURES) if backend == CNN_V3_BACKEND else (2, MAX_GESTURES)
+    if not lowest <= len(raw) <= most:
+        raise TrainingRefused(f"this model learns {lowest} to {most} gestures, not {len(raw)}")
     if raw[0] != target:
         raise TrainingRefused("the first gesture must be the target")
     if start_from is not None or stages:
         raise TrainingRefused("a multi-gesture model trains from scratch, on everything at once")
     return tuple(raw)
+
+
+def parse_merge(raw: Any, backend: str, classes: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+    """A spec's merged labels, checked: the v3 CNN only, each by one of its gestures, none a gesture itself or merged twice."""
+    if not raw:
+        return {}
+    if backend != CNN_V3_BACKEND:
+        raise TrainingRefused("only the v3 CNN merges labels into one gesture")
+    if not isinstance(raw, dict) or not all(isinstance(v, list) and v and all(isinstance(l, str) and l for l in v) for v in raw.values()):
+        raise TrainingRefused("merge gives each gesture a list of labels that train as it")
+    merged = [label for labels in raw.values() for label in labels]
+    if any(g not in classes for g in raw) or any(l in classes for l in merged) or len(set(merged)) != len(merged):
+        raise TrainingRefused("merge must name the model's gestures, each with labels that are not gestures of it and are merged once")
+    return {g: tuple(labels) for g, labels in raw.items()}
 
 
 def parse_start_from(raw: Any, backend: str, stages: tuple[TrainingStage, ...]) -> StartFrom | None:
@@ -406,10 +452,28 @@ def parse_stages(raw: list[Any], backend: str, train: list[str]) -> tuple[Traini
 
 def load_spec_recordings(spec: Spec) -> dict[str, Recording]:
     """Every recording the spec names, as training reads it: repaired if needed, labels moved by the chosen offset."""
+    renamed = {label: gesture for gesture, labels in spec.merge.items() for label in labels}
+
+    def merged(recording: Recording) -> Recording:
+        if not renamed:
+            return recording
+        labels = np.array([renamed.get(label, label) for label in recording.raw_labels.tolist()], dtype=object)
+        return replace(recording, raw_labels=labels)
+
     return {
-        rid: replace(shift_labels(repair_millisecond_ppg_timestamps(load_recording(path)), spec.label_offset_ms), session_id=rid)
+        rid: merged(replace(shift_labels(repair_millisecond_ppg_timestamps(
+            load_recording(path, spec.label_columns.get(rid, HAND_THEN_RECORDED))), spec.label_offset_ms), session_id=rid))
         for rid, path in spec.recordings.items()
     }
+
+
+def decision_times(spec: Spec, recording: Recording) -> np.ndarray:
+    """Where the model decides in a recording: at each pulse sample, as live; for the v3 CNN, a recording with no pulse
+    on a 25 Hz grid of its motion (`cnn_input.v3_decisions`)."""
+    ts, _ = pulse_of(recording)
+    if spec.cnn_v3:
+        return cnn_input.v3_decisions(ts, motion_of(recording)[0])
+    return ts
 
 
 def pulse_of(recording: Recording) -> tuple[np.ndarray, np.ndarray]:
@@ -445,6 +509,9 @@ def inputs(spec: Spec, recording: Recording, decisions_ns: np.ndarray) -> np.nda
     """The model's inputs at each decision: the PPG features, then (for a motion model) the motion features; a row of NaN
     where either has none. The CNN's inputs (`cnn_input`) instead."""
     ts, values = pulse_of(recording)
+    if spec.cnn_v3:
+        motion_ts, axes = motion_of(recording)
+        return cnn_input.inputs_v3(motion_ts, axes, ts, values, decisions_ns)
     if spec.cnn:
         motion_ts, axes = motion_of(recording)
         return cnn_input.inputs(motion_ts, axes, ts, values, decisions_ns, hz=spec.motion_hz, envelope=spec.cnn_v2)
@@ -476,10 +543,11 @@ class Examples:
 
 
 def cnn_examples(spec: Spec, recording: Recording) -> tuple[np.ndarray, np.ndarray, list[str]]:
-    """The CNN's decisions in a recording: every pulse sample, labelled by `cnn.labels` (those it leaves out dropped)."""
+    """The CNN's decisions in a recording: every pulse sample (`decision_times`), labelled by `cnn.labels` (those it leaves
+    out dropped)."""
     from . import cnn
 
-    ts, _ = pulse_of(recording)
+    ts = decision_times(spec, recording)
     held = ppg_onset.holds(recording.timestamps_ns, recording.raw_labels)
     excluded = [(s, e) for s, e, label in held if label in set(spec.excludes)]
     if spec.classes:
@@ -578,6 +646,8 @@ def overlay_copies(spec: Spec, recordings: dict[str, Recording], train: Examples
         recording = recordings[rid]
         if not any(label in spec.gestures for _, _, label in ppg_onset.holds(recording.timestamps_ns, recording.raw_labels)):
             continue
+        if spec.cnn_v3 and not len(pulse_of(recording)[0]):
+            continue    # another dataset's motion-only recording gets a rotated copy instead (`rotated_copies`)
         for _ in range(OVERLAY_COPIES):
             copy = _overlaid(recording, noise, rng)
             if copy is None:
@@ -589,6 +659,46 @@ def overlay_copies(spec: Spec, recordings: dict[str, Recording], train: Examples
             kinds += [kind for kind, keep in zip(k, ok.tolist()) if keep]; decisions.append(d[ok])
             copies += 1
     say(f"Added {copies} noise-overlay copies of the training gesture recordings, with motion from {len(noise)} everyday-noise recordings")
+    return Examples(np.concatenate(xs), np.concatenate(ys), np.concatenate(groups), kinds, np.concatenate(decisions))
+
+
+ROTATION_DEGREES = 20
+
+
+def _rotated(recording: Recording, rng: np.random.Generator) -> Recording:
+    """A copy of `recording` with its accelerometer and gyroscope turned by up to ROTATION_DEGREES about a random axis: the
+    watch worn a little differently."""
+    axis = rng.normal(size=3)
+    axis /= np.linalg.norm(axis)
+    angle = np.radians(rng.uniform(-ROTATION_DEGREES, ROTATION_DEGREES))
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    turn = np.eye(3) + np.sin(angle) * k + (1 - np.cos(angle)) * k @ k
+    channels = dict(recording.channels)
+    for names in (imu_onset.AXES[:3], imu_onset.AXES[3:]):
+        v = np.stack([recording.channels[n] for n in names], axis=1) @ turn.T
+        for i, n in enumerate(names):
+            channels[n] = v[:, i]
+    return replace(recording, channels=channels)
+
+
+def rotated_copies(spec: Spec, recordings: dict[str, Recording], train: Examples, say=lambda _: None) -> Examples:
+    """The v3 CNN's training examples with one rotated copy (`_rotated`) of each training recording that has no pulse
+    (another dataset's, recorded on another watch). A copy's examples belong to its recording (`groups`)."""
+    rng = np.random.default_rng(spec.seed + 1)
+    xs, ys, groups, kinds, decisions = [train.x], [train.y], [train.groups], list(train.kinds), [train.decisions]
+    copies = 0
+    for rid in spec.train:
+        if len(pulse_of(recordings[rid])[0]):
+            continue
+        copy = _rotated(recordings[rid], rng)
+        d, y, k = cnn_examples(spec, copy)
+        x = inputs(spec, copy, d)
+        ok = np.isfinite(x).all(axis=1) & spec.decided(rid, d)
+        xs.append(x[ok]); ys.append(y[ok]); groups.append(np.array([rid] * int(ok.sum())))
+        kinds += [kind for kind, keep in zip(k, ok.tolist()) if keep]; decisions.append(d[ok])
+        copies += 1
+    if copies:
+        say(f"Added a rotated copy of each of the {copies} training recordings with no pulse")
     return Examples(np.concatenate(xs), np.concatenate(ys), np.concatenate(groups), kinds, np.concatenate(decisions))
 
 
@@ -703,7 +813,7 @@ def reinforce(spec: Spec, model, train: Examples, recordings: dict[str, Recordin
     most this way. They are found at the lowest cut-off the threshold may then be chosen at, so every mistake it could make
     at any of them is learnt from (at a fixed 0.5, a model whose scores stay lower found none and was trained the same
     again). Returns the model (the same one without them) and how many were added."""
-    if not spec.hard_negatives or spec.cnn_v2:      # the v2 CNN learned nothing more from them in the research
+    if not spec.hard_negatives or spec.cnn_v2 or spec.cnn_v3:      # the v2 CNN learned nothing more from them in the research
         return model, 0
     predict = lambda x: model.predict_proba(x)[:, 1]  # noqa: E731
     lowest = min(CNN_THRESHOLD_CANDIDATES if spec.cnn else THRESHOLD_CANDIDATES)
@@ -772,7 +882,7 @@ def out_of_fold_threshold(spec: Spec, train: Examples, recordings: dict[str, Rec
         return choose_threshold(scores, truth), "trainingRecordings", auc, None
     if not timelines:
         return ACTIVATION, "default", auc, None
-    if spec.cnn_v2:
+    if spec.cnn_v2 or spec.cnn_v3:
         threshold, events = v2_threshold(spec, timelines)
         return threshold, "trainingRecordings", auc, events
     threshold, events = budget_threshold(spec, timelines)
@@ -906,7 +1016,7 @@ def policy_for(threshold: float, trigger: str = "edge") -> Policy:
 def timeline(spec: Spec, recording: Recording, predict) -> tuple[np.ndarray, np.ndarray] | None:
     """Every PPG sample of the recording the runtime would decide on (those with inputs), and `predict`'s score for each;
     None when it has none."""
-    ts, _ = pulse_of(recording)
+    ts = decision_times(spec, recording)
     x = inputs(spec, recording, ts)
     # Only the moments that are this recording's own: one an earlier recording of its session has is scored there.
     ok = np.isfinite(x).all(axis=1) & spec.decided(recording.session_id, ts)
@@ -1160,7 +1270,7 @@ def training_range(x_train: np.ndarray) -> dict[str, list[float]] | None:
 def write_bundle(spec: Spec, out: Path, model_bytes: bytes, metrics: dict[str, Any], x_train: np.ndarray) -> str:
     bundle = out / "bundle"
     bundle.mkdir(parents=True, exist_ok=True)
-    file, format_ = ("model.cnn", "cnn-branches" if spec.cnn_v2 else "cnn") if spec.cnn else ("model.trees", "trees")
+    file, format_ = ("model.cnn", "cnn-branches" if spec.cnn_v2 or spec.cnn_v3 else "cnn") if spec.cnn else ("model.trees", "trees")
     (bundle / file).write_bytes(model_bytes)
     sha = hashlib.sha256(model_bytes).hexdigest()
     policy = policy_for(metrics["activationThreshold"], spec.trigger)
@@ -1186,6 +1296,20 @@ def write_bundle(spec: Spec, out: Path, model_bytes: bytes, metrics: dict[str, A
                        "sharedConvolutions": [c for c, _ in cnn_v2.SHARED], "kernel": cnn.KERNEL, "epochs": cnn.EPOCHS,
                        "networks": cnn_v2.MEMBERS, "augmentation": "size, noise, 40 ms shift, pulse blanking, time and magnitude warping",
                        "noiseOverlayCopies": OVERLAY_COPIES}
+        if spec.cnn_v3:
+            from . import cnn_v2, cnn_v3
+
+            pipeline = ("accelerometer, gyroscope, PPG and the accelerometer's jerk envelope on a 100 Hz grid -> the last 1.5 s, each channel"
+                        " scaled by its own median and median absolute deviation, sigmoid, and whether the pulse was measured"
+                        f" (11 x {cnn_v3.LENGTH}) -> one branch per sensor (2 convolutions each), the pulse branch gated by it,"
+                        " 2 shared convolutions, max and mean pooling, 2 dense -> 3 networks averaged -> softmax over the gestures -> peak trigger")
+            details = {"branches": [list(g) for g in cnn_v3.GROUPS], "branchConvolutions": [c for c, _ in cnn_v2.BRANCH],
+                       "sharedConvolutions": [c for c, _ in cnn_v2.SHARED], "kernel": cnn.KERNEL, "epochs": cnn.EPOCHS,
+                       "networks": cnn_v3.MEMBERS, "pulseGate": {"branch": cnn_v3.PULSE_BRANCH, "channel": cnn_v3.PRESENT},
+                       "augmentation": f"size, noise, 40 ms shift, pulse blanking ({cnn_v3.PULSE_BLANK:.0%} of windows with a pulse),"
+                                       " time and magnitude warping, a rotated copy of each recording with no pulse",
+                       "noPulseWeight": cnn_v3.NO_PULSE_WEIGHT, "noiseOverlayCopies": OVERLAY_COPIES,
+                       **({"merged": {g: list(v) for g, v in spec.merge.items()}} if spec.merge else {})}
     else:
         import sklearn
 
@@ -1204,14 +1328,15 @@ def write_bundle(spec: Spec, out: Path, model_bytes: bytes, metrics: dict[str, A
         "output": {"name": "probabilities", "shape": [None, len(spec.classes) + 1 if spec.classes else 2], "dtype": "float32",
                    "positiveIndex": spec.classes.index(spec.target) + 1 if spec.classes else 1},
         "sources": list(spec.sources),
-        "window": {"durationMs": CNN_WINDOW_MS if spec.cnn else WINDOW_MS, "strideMs": STRIDE_MS, "maxGapMs": ppg_onset.MAX_GAP_MS,
-                   "minSamples": MIN_WINDOW_SAMPLES},
+        "window": {"durationMs": CNN_V3_WINDOW_MS if spec.cnn_v3 else CNN_WINDOW_MS if spec.cnn else WINDOW_MS, "strideMs": STRIDE_MS, "maxGapMs": ppg_onset.MAX_GAP_MS,
+                   "minSamples": CNN_V3_MIN_SAMPLES if spec.cnn_v3 else MIN_WINDOW_SAMPLES},
         "quality": {"maxContactQuality": 0.0, "minSampleCount": 3},
         "thresholds": {"activation": policy.activation, "release": policy.release, "cooldownMs": COOLDOWN_MS,
                        **({"trigger": policy.trigger} if spec.motion else {}),
                        # How long after a gesture starts the model decides: the runtime's still-hand gate looks before that.
                        "decisionDelayMs": spec.decision_delay_ms},
-        "preprocessing": {"kind": (CNN_V2_PREPROCESSING if spec.cnn_v2 else CNN_PREPROCESSING) if spec.cnn else PREPROCESSING[spec.sources],
+        "preprocessing": {"kind": (CNN_V3_PREPROCESSING if spec.cnn_v3 else CNN_V2_PREPROCESSING if spec.cnn_v2 else CNN_PREPROCESSING)
+                          if spec.cnn else PREPROCESSING[spec.sources],
                           # The v2 gate: the runtime scores 0 where the accelerometer's jerk did not reach minJerk in the last windowMs.
                           **({"gate": {"windowMs": cnn_input.GATE_WINDOW_MS, "minJerk": spec.gate_min_jerk}}
                              if spec.cnn_v2 and spec.gate_min_jerk is not None else {}),

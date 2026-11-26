@@ -2,11 +2,12 @@ import { AdvancedSection } from "../../../components/app/AdvancedSection";
 import { invoke } from "@tauri-apps/api/core";
 import { notifyRecordingsChanged } from "../../../shared/tauri/recordingBundle";
 import { open } from "@tauri-apps/plugin-dialog";
-import { lazy, Suspense, useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { feedbackWithUndo, OperationFeedback } from "../../../components/app/OperationFeedback";
 import { useModelLabData } from "../hooks/useModelLabData";
 import { recordingName } from "../recordingNames";
 import { describeGaps, type DatasetSummary } from "../types";
+import { choiceFor, type GroupSettings } from "../labelColumns";
 import { DatasetManager } from "./DatasetManager";
 
 
@@ -23,6 +24,17 @@ export function DatasetsPage() {
   const { datasets, labels, loading, error, setError, refreshDatasets } = useModelLabData(desktopAvailable);
   const [importing, setImporting] = useState(false);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(new Set());
+  const [groupSettings, setGroupSettings] = useState<GroupSettings | null>(null);
+  useEffect(() => {
+    if (!desktopAvailable) return;
+    invoke<GroupSettings>("get_group_settings").then(setGroupSettings).catch((err) => setError(String(err)));
+  }, [desktopAvailable, setError]);
+  const setGroupColumns = useCallback(
+    async (group: string, columns: string[] | null) => {
+      setGroupSettings(await invoke<GroupSettings>("set_group_label_columns", { group, columns }));
+    },
+    [],
+  );
 
   const handleImport = useCallback(
     async ({ filename, csvContent }: { filename: string; csvContent: string }) => {
@@ -144,6 +156,20 @@ export function DatasetsPage() {
                     for (const [was, wasIds] of before) await invoke("set_datasets_group", { ids: wasIds, group: was });
                     await refreshDatasets();
                   })().catch((err) => setError(String(err))),
+              );
+            } catch (err) {
+              setError(String(err));
+            }
+          }}
+          groupSettings={groupSettings}
+          onGroupColumns={async (group, columns, quiet) => {
+            const was = groupSettings?.groups[group]?.labelColumns ?? null;
+            try {
+              await setGroupColumns(group, columns);
+              if (quiet) return;
+              const now = choiceFor(columns ? { groups: { [group]: { labelColumns: columns } } } : null, group);
+              feedbackWithUndo(`${group} trains from ${now.text.toLowerCase()}`, "Used by the next model you train.", () =>
+                void setGroupColumns(group, was).catch((err) => setError(String(err))),
               );
             } catch (err) {
               setError(String(err));

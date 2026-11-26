@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from label_trainer import cnn, cnn_input, cnn_v2, label_train as lt, ppg_onset, trees  # noqa: E402
+from label_trainer import cnn, cnn_input, cnn_v2, cnn_v3, label_train as lt, ppg_onset, trees  # noqa: E402
 from label_trainer.csv_io import load_recording  # noqa: E402
 from tests.pulse_data import spec_for, write_pulse_recording  # noqa: E402
 
@@ -83,6 +83,47 @@ def write(name: str, motion: bool, backend: str = lt.BACKEND, motion_hz: int | N
     print(f"wrote {out} ({len(data) / 1e6:.1f} MB model, {int(ok.sum())} scored decisions)")
 
 
+def write_v3() -> None:
+    """A v3 CNN of pinch and fist (one member, a few passes), its pinch model's bundle, and its scores on the live trace:
+    the runtime must read the v3 inputs and the gated pulse branch as the trainer does."""
+    out = FIXTURES / "ppg_imu_cnn_v3_bundle"
+    members, epochs = cnn_v3.MEMBERS, cnn.EPOCHS
+    cnn_v3.MEMBERS, cnn.EPOCHS = 1, 3
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            lt.MIN_NEGATIVE_SECONDS, lt.MAX_FALSE_ACTIVATIONS_PER_HOUR, lt.MIN_GESTURE_RECALL = 0.0, float("inf"), 0.0
+            lt.MIN_BALANCED_ACCURACY, lt.MAX_FALSE_ACTIVATION_RATE = 0.0, 1.0
+            raw = {**spec_for(tmp, seconds=60.0, every_s=5.0, motion=True, motion_hz=100), "backend": lt.CNN_V3_BACKEND,
+                   "motionHz": 100, "negatives": [], "gestures": ["pinch", "fist"]}
+            result = lt.run(raw, tmp / "run")
+            assert result["outcome"] == "deployable", result["message"]
+            if out.exists():
+                shutil.rmtree(out)
+            out.mkdir(parents=True)
+            bundle = tmp / "run" / "gestures" / "pinch" / "bundle"
+            for file in ("manifest.json", "model.cnn"):
+                shutil.copy(bundle / file, out / file)
+            data = (out / "model.cnn").read_bytes()
+            trace = load_recording(write_pulse_recording(tmp, "live", seed=99, seconds=24.0, gestures_until_s=15.0, motion=True,
+                                                         motion_hz=100))
+            ts, values = lt.pulse_of(trace)
+            x = lt.inputs(lt.parse_spec(raw), trace, ts)
+            ok = np.isfinite(x).all(axis=1)
+            probability = np.full(len(ts), np.nan)
+            probability[ok] = cnn_v3.predict(data, x[ok])[:, 1]
+            motion_ts, axes = lt.motion_of(trace)
+            expected = {
+                "samples": [[int(t), float(g), float(r), float(i)] for t, (g, r, i) in zip(ts, values)],
+                "probabilities": [None if np.isnan(p) else float(p) for p in probability],
+                "motion": [[int(t), *map(float, a)] for t, a in zip(motion_ts, axes)],
+            }
+            (out / "expected.json").write_text(json.dumps(expected) + "\n")
+    finally:
+        cnn_v3.MEMBERS, cnn.EPOCHS = members, epochs
+    print(f"wrote {out} ({len(data) / 1e6:.1f} MB model, {int(ok.sum())} scored decisions)")
+
+
 def write_multi_gesture() -> None:
     """A small multi-gesture v2 network (one member, trained one pass on random inputs) and its outputs for a few inputs,
     from the file alone: the runtime must give each gesture's output as the trainer does."""
@@ -115,6 +156,7 @@ def main() -> None:
     # A v2 CNN trained at 25 Hz, fed the watch's 100 Hz motion as in use.
     write("ppg_imu_cnn_v2_25hz_bundle", motion=True, backend=lt.CNN_V2_BACKEND, motion_hz=25, data_hz=100)
     write_multi_gesture()
+    write_v3()
 
 
 if __name__ == "__main__":
@@ -124,6 +166,8 @@ if __name__ == "__main__":
         write_multi_gesture()
     elif sys.argv[1:] == ["cnn-v2-25"]:
         write("ppg_imu_cnn_v2_25hz_bundle", motion=True, backend=lt.CNN_V2_BACKEND, motion_hz=25, data_hz=100)
+    elif sys.argv[1:] == ["cnn-v3"]:
+        write_v3()
     elif sys.argv[1:] == ["cnn-v2"]:
         write("ppg_imu_cnn_v2_bundle", motion=True, backend=lt.CNN_V2_BACKEND, motion_hz=100)
     else:

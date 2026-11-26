@@ -412,6 +412,102 @@ pub fn spike(motion: &[MotionSample], decision_ns: u64, window_ms: u64) -> f64 {
     best
 }
 
+/// The v3 model's grid: 1.5 s at 100 Hz with no history, each window scaled against its own ticks (the trainer's
+/// `cnn_input.V3_GRID`). With no history, no moving-wrist tick is ever left out.
+pub const V3_GRID: CnnGrid = CnnGrid {
+    tick_ns: 10_000_000,
+    window: 150,
+    history: 1,
+    moving_rms: 30,
+    moving_margin: 50,
+};
+/// The v3 model's eleventh channel: 1 when the pulse was measured over the whole window, 0 when it was not.
+pub const PULSE_PRESENT_CHANNEL: &str = "pulse_present";
+/// The v3 model's channels: [`CHANNELS`], [`ENVELOPE_CHANNEL`], then [`PULSE_PRESENT_CHANNEL`].
+pub const V3_CHANNELS: usize = V2_CHANNELS + 1;
+
+/// The v3 model's inputs' names: `cnn_{channel}_t{tick:03}`, channel by channel, oldest tick first.
+pub static V3_FEATURE_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let window = V3_GRID.window;
+    let digits = (window - 1).to_string().len();
+    CHANNELS
+        .iter()
+        .chain([&ENVELOPE_CHANNEL, &PULSE_PRESENT_CHANNEL])
+        .flat_map(|channel| (0..window).map(move |tick| format!("cnn_{channel}_t{tick:0digits$}")))
+        .collect()
+});
+
+/// The v3 model's inputs for a decision at `decision_ns`: the six motion channels, the three pulse channels, the
+/// accelerometer's jerk envelope and pulse-present, over [`V3_GRID`]'s 1.5 s, each against the window's own median and
+/// spread. `None` when the motion has a gap or starts after the window's first tick. Where the pulse does (or there is
+/// none), the window has no pulse instead: its channels are 0.5 and pulse-present is 0. An exact mirror of the trainer's
+/// `cnn_input.inputs_v3`.
+pub fn inputs_v3(motion: &[MotionSample], pulse: &[PpgSample], decision_ns: u64) -> Option<Vec<f64>> {
+    let g = V3_GRID;
+    if motion.is_empty() || !gap_free(motion.iter().map(|s| s.ts_ns), decision_ns, g) {
+        return None;
+    }
+    let m = held(
+        motion,
+        |s| s.ts_ns,
+        |s| {
+            [
+                s.accel[0], s.accel[1], s.accel[2], s.gyro[0], s.gyro[1], s.gyro[2],
+            ]
+        },
+        decision_ns,
+        g,
+    )?;
+    let none = vec![false; g.ticks()];
+    let mut out = Vec::with_capacity(V3_CHANNELS * g.window);
+    for (c, floor) in MOTION_FLOOR.iter().enumerate() {
+        let series: Vec<f64> = m.iter().map(|row| row[c]).collect();
+        median(&series, &|_| *floor, &none, g, &mut out);
+    }
+    let measured = (!pulse.is_empty() && gap_free(pulse.iter().map(|s| s.ts_ns), decision_ns, g))
+        .then(|| held(pulse, |s| s.ts_ns, |s| [s.green, s.red, s.ir], decision_ns, g))
+        .flatten()
+        .and_then(|p| {
+            let mut scaled = Vec::with_capacity(3 * g.window);
+            for c in 0..3 {
+                let series: Vec<f64> = p.iter().map(|row| row[c]).collect();
+                median(
+                    &series,
+                    &|centre| PULSE_FLOOR_SCALE * (centre.abs() + 1.0),
+                    &none,
+                    g,
+                    &mut scaled,
+                );
+            }
+            scaled.iter().all(|v| v.is_finite()).then_some(scaled)
+        });
+    let present = measured.is_some();
+    out.extend(measured.unwrap_or_else(|| vec![0.5; 3 * g.window]));
+    let hz = 1e9 / g.tick_ns as f64;
+    let jerk: Vec<f64> = (0..m.len())
+        .map(|k| {
+            if k == 0 {
+                return 0.0;
+            }
+            let d: Vec<f64> = (0..3).map(|c| (m[k][c] - m[k - 1][c]) * hz).collect();
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+        .collect();
+    let span = ((ENVELOPE_MS as f64 * hz / 1000.0).round() as usize).max(1);
+    let envelope: Vec<f64> = (0..jerk.len())
+        .map(|k| {
+            jerk[(k + 1).saturating_sub(span)..=k]
+                .iter()
+                .copied()
+                .fold(0.0, f64::max)
+        })
+        .collect();
+    let floor = ENVELOPE_FLOOR_PER_HZ * hz;
+    median(&envelope, &|_| floor, &none, g, &mut out);
+    out.extend(std::iter::repeat_n(f64::from(u8::from(present)), g.window));
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
 fn scaled_inputs(
     g: CnnGrid,
     motion: &[MotionSample],
@@ -534,6 +630,9 @@ mod tests {
         expected_v2_50: Vec<Option<Vec<f64>>>,
         /// The v2 gate's measure ([`spike`] over [`GATE_WINDOW_MS`]).
         expected_spike: Vec<f64>,
+        /// The v3 model's inputs ([`inputs_v3`]), with the case's pulse and with none.
+        expected_v3: Vec<Option<Vec<f64>>>,
+        expected_v3_no_pulse: Vec<Option<Vec<f64>>>,
     }
 
     #[derive(serde::Deserialize)]
@@ -543,6 +642,7 @@ mod tests {
         feature_names_v2: Vec<String>,
         feature_names_v2_25: Vec<String>,
         feature_names_v2_50: Vec<String>,
+        feature_names_v3: Vec<String>,
         cases: Vec<Case>,
     }
 
@@ -691,6 +791,45 @@ mod tests {
             }
             assert!(compared >= 6, "{compared}");
         }
+    }
+
+    #[test]
+    fn v3_inputs_with_and_without_the_pulse_match_the_trainer() {
+        let all = cases();
+        assert_eq!(*V3_FEATURE_NAMES, all.feature_names_v3);
+        let mut compared = 0;
+        let mut without_pulse = 0;
+        for case in &all.cases {
+            let (motion, pulse) = streams(case);
+            for (pulse, expected) in [(&pulse[..], &case.expected_v3), (&[][..], &case.expected_v3_no_pulse)] {
+                for (decision, expected) in case.decisions.iter().zip(expected) {
+                    match (inputs_v3(&motion, pulse, *decision), expected) {
+                        (None, None) => {}
+                        (Some(got), Some(expected)) => {
+                            assert_eq!(got.len(), V3_CHANNELS * V3_GRID.window);
+                            for (i, (a, b)) in got.iter().zip(expected).enumerate() {
+                                assert!(
+                                    (a - b).abs() <= TOLERANCE,
+                                    "{}: {} at {decision}: {a} vs {b}",
+                                    case.name,
+                                    V3_FEATURE_NAMES[i]
+                                );
+                            }
+                            compared += 1;
+                            without_pulse += usize::from(got[10 * V3_GRID.window] == 0.0);
+                        }
+                        (got, expected) => panic!(
+                            "{}: at {decision} v3 inputs: runtime {}, trainer {}",
+                            case.name,
+                            got.is_some(),
+                            expected.is_some()
+                        ),
+                    }
+                }
+            }
+        }
+        assert!(compared >= 20, "{compared}");
+        assert!(without_pulse >= 16, "with no pulse and with a gap in it: {without_pulse}");
     }
 
     fn check(scaling: Scaling, g: CnnGrid) {

@@ -84,6 +84,11 @@ pub fn cnn_v2_contract_at(hz: u32) -> InputContract {
     ModelKind::CnnV2.contract_at(Some(hz))
 }
 
+/// What a v3 CNN reads (see [`ModelKind::CnnV3`]): 1.5 s at 100 Hz of 11 channels, scaled against itself.
+pub fn cnn_v3_contract() -> InputContract {
+    ModelKind::CnnV3.contract()
+}
+
 /// What the earlier PPG-only pinch-start model reads (see [`ModelKind::PpgOnly`]); its versions and runs are kept.
 pub fn ppg_onset_contract() -> InputContract {
     ModelKind::PpgOnly.contract()

@@ -389,7 +389,11 @@ pub fn validate_bundle(
     };
     let mismatch = |what: String| Err(BundleError::ContractMismatch(what));
     if let Some(hz) = manifest.preprocessing.motion_hz {
-        if kind != ModelKind::PpgImu && kind != ModelKind::CnnMedian && kind != ModelKind::CnnV2 {
+        if kind == ModelKind::CnnV3 {
+            if hz != 100 {
+                return mismatch(format!("a v3 CNN reads its motion at 100 Hz, not {hz} Hz"));
+            }
+        } else if kind != ModelKind::PpgImu && kind != ModelKind::CnnMedian && kind != ModelKind::CnnV2 {
             return mismatch(format!(
                 "only a '{PPG_IMU_PREPROCESSING}' or '{CNN_MEDIAN_PREPROCESSING}' model reads its motion at a rate it names, not a '{}' one",
                 kind.preprocessing()
@@ -408,8 +412,8 @@ pub fn validate_bundle(
             ));
         }
     }
-    if kind == ModelKind::CnnV2 && manifest.preprocessing.motion_hz.is_none() {
-        return mismatch("a v2 CNN must say the rate it reads its motion at".into());
+    if matches!(kind, ModelKind::CnnV2 | ModelKind::CnnV3) && manifest.preprocessing.motion_hz.is_none() {
+        return mismatch("a v2 or v3 CNN must say the rate it reads its motion at".into());
     }
     match (kind, manifest.preprocessing.gate) {
         (ModelKind::CnnV2, Some(g))

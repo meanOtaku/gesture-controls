@@ -13,6 +13,10 @@
 //! for each, through a softmax, and a gesture's model reads its own output ([`BranchCnn::reading`]): the probability of
 //! that gesture, averaged over the networks.
 //!
+//! Version 2 is the v3 CNN's file (the trainer's `cnn_v3.py`): it always names its outputs, may have up to
+//! [`MAX_GESTURES_V3`] gestures, and gates a branch (`"gate": {"branch", "channel"}`): that branch's maps are multiplied by
+//! the first value of that input channel (the pulse branch by pulse-present) before they are pooled and joined.
+//!
 //! Every size and weight is checked when the file is read, so evaluation cannot go out of bounds.
 
 use serde::Deserialize;
@@ -24,11 +28,23 @@ use crate::cnn::{
 
 pub const FORMAT: &str = "ppg-imu-cnn-branches";
 pub const VERSION: u32 = 1;
+/// The v3 CNN's file: named outputs, a gated branch.
+pub const VERSION_GATED: u32 = 2;
 const MAX_BRANCHES: usize = 8;
 /// The first output of a multi-gesture file.
 pub const NOTHING: &str = "nothing";
-/// At most this many gestures in one file.
+/// At most this many gestures in one v2 file.
 pub const MAX_GESTURES: usize = 6;
+/// At most this many gestures in one v3 file (version 2).
+pub const MAX_GESTURES_V3: usize = 64;
+
+/// A gated branch: its maps times the first value of input channel `channel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BranchGate {
+    pub branch: usize,
+    pub channel: usize,
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +70,8 @@ struct File {
     length: usize,
     #[serde(default)]
     outputs: Option<Vec<String>>,
+    #[serde(default)]
+    gate: Option<BranchGate>,
     members: Vec<Member>,
 }
 
@@ -65,6 +83,7 @@ pub struct BranchCnn {
     outputs: Option<Vec<String>>,
     /// The output [`BranchCnn::predict`] gives: 1 (the gesture) unless [`BranchCnn::reading`] chose another.
     read: usize,
+    gate: Option<BranchGate>,
     members: Vec<Member>,
 }
 
@@ -78,8 +97,15 @@ impl BranchCnn {
                 file.format
             )));
         }
-        if file.version != VERSION {
-            return Err(CnnError::Version(file.version));
+        let gated = match file.version {
+            VERSION => false,
+            VERSION_GATED => true,
+            other => return Err(CnnError::Version(other)),
+        };
+        if gated != file.gate.is_some() || (gated && file.outputs.is_none()) {
+            return Err(malformed(
+                "a version 2 file names its outputs and its gated branch; a version 1 file gates none",
+            ));
         }
         if file.channels == 0 || file.channels > MAX_WIDTH || file.length == 0 || file.length > 4096
         {
@@ -100,25 +126,38 @@ impl BranchCnn {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == outputs.len();
-            if !(3..=MAX_GESTURES + 1).contains(&outputs.len())
+            let (fewest, most) = if gated {
+                (1, MAX_GESTURES_V3)
+            } else {
+                (2, MAX_GESTURES)
+            };
+            if !(fewest + 1..=most + 1).contains(&outputs.len())
                 || outputs[0] != NOTHING
                 || !named
                 || !distinct
             {
                 return Err(malformed(format!(
-                    "a multi-gesture file names '{NOTHING}' and then 2 to {MAX_GESTURES} different gestures as its outputs"
+                    "a multi-gesture file names '{NOTHING}' and then {fewest} to {most} different gestures as its outputs"
                 )));
             }
         }
         let width = file.outputs.as_ref().map_or(1, Vec::len);
         for member in &file.members {
             check_member(member, file.channels, width)?;
+            if let Some(gate) = file.gate
+                && (gate.branch >= member.branches.len() || gate.channel >= file.channels)
+            {
+                return Err(malformed(
+                    "the gate names a branch or a channel the network does not have",
+                ));
+            }
         }
         Ok(Self {
             channels: file.channels,
             length: file.length,
             outputs: file.outputs,
             read: 1,
+            gate: file.gate,
             members: file.members,
         })
     }
@@ -161,7 +200,7 @@ impl BranchCnn {
         let width = self.outputs.as_ref().map_or(2, Vec::len);
         let mut total = vec![0.0; width];
         for m in &self.members {
-            let raw = m.predict(input, self.length);
+            let raw = m.predict(input, self.length, self.gate);
             if self.outputs.is_none() {
                 let p = 1.0 / (1.0 + (-raw[0]).exp());
                 total[0] += 1.0 - p;
@@ -207,16 +246,20 @@ fn check_member(m: &Member, channels: usize, outputs: usize) -> Result<(), CnnEr
 }
 
 impl Member {
-    fn predict(&self, input: &[f64], length: usize) -> Vec<f64> {
+    fn predict(&self, input: &[f64], length: usize, gate: Option<BranchGate>) -> Vec<f64> {
         let mut maps = Vec::new();
         let mut values = Vec::new();
-        for b in &self.branches {
+        for (i, b) in self.branches.iter().enumerate() {
             let x: Vec<f64> = b
                 .channels
                 .iter()
                 .flat_map(|&c| input[c * length..][..length].iter().copied())
                 .collect();
-            let y = run_convs(&b.conv, x, length);
+            let mut y = run_convs(&b.conv, x, length);
+            if let Some(gate) = gate.filter(|g| g.branch == i) {
+                let open = input[gate.channel * length];
+                y.iter_mut().for_each(|v| *v *= open);
+            }
             values.extend(pooled(&y, length));
             maps.extend(y);
         }
@@ -253,6 +296,40 @@ mod tests {
         let p = cnn.predict(&[1.0, 2.0, 3.0, 0.0, 2.0, 4.0]);
         let want = 1.0 / (1.0 + (-(6.0 + 16.0 / 3.0f64)).exp());
         assert!((p - want).abs() < 1e-12, "{p} vs {want}");
+    }
+
+    #[test]
+    fn a_version_2_file_gates_its_branch_by_the_first_value_of_a_channel() {
+        let mut file = tiny();
+        file["version"] = 2.into();
+        file["outputs"] = serde_json::json!(["nothing", "tap"]);
+        file["gate"] = serde_json::json!({"branch": 1, "channel": 0});
+        file["members"][0]["dense"][0] = serde_json::json!({"in": 6, "out": 2, "weight": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], "bias": [0.0, 0.0]});
+        let cnn = BranchCnn::parse(file.to_string().as_bytes()).unwrap();
+        // Branch 0: [4, 4, 6] (max 6). Branch 1 ([0, 1, 3]) times channel 0's first value (2): [0, 2, 6] (max 6).
+        // Shared: [4, 6, 12] (mean 22/3). Raw: [6 + 22/3, 6]; a version 2 file may have one gesture after "nothing".
+        let p = cnn.predict_all(&[2.0, 2.0, 3.0, 0.0, 2.0, 4.0]);
+        let (a, b) = (6.0 + 22.0 / 3.0f64, 6.0f64);
+        let want = b.exp() / (a.exp() + b.exp());
+        assert!((p[1] - want).abs() < 1e-12, "{} vs {want}", p[1]);
+        // Shut (channel 0 starts at 0): branch 1 says nothing.
+        let shut = cnn.predict_all(&[0.0, 2.0, 3.0, 0.0, 2.0, 4.0]);
+        let (a, b) = (6.0 + 10.0 / 3.0f64, 0.0f64);
+        assert!((shut[1] - b.exp() / (a.exp() + b.exp())).abs() < 1e-12);
+        for bad in [
+            serde_json::json!({"branch": 2, "channel": 0}),
+            serde_json::json!({"branch": 0, "channel": 2}),
+        ] {
+            let mut f = file.clone();
+            f["gate"] = bad;
+            assert!(BranchCnn::parse(f.to_string().as_bytes()).is_err());
+        }
+        let mut ungated = file.clone();
+        ungated.as_object_mut().unwrap().remove("gate");
+        assert!(BranchCnn::parse(ungated.to_string().as_bytes()).is_err(), "version 2 names its gate");
+        let mut v1 = tiny();
+        v1["gate"] = serde_json::json!({"branch": 0, "channel": 0});
+        assert!(BranchCnn::parse(v1.to_string().as_bytes()).is_err(), "version 1 has none");
     }
 
     #[test]

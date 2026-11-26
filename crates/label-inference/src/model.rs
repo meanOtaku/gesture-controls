@@ -207,7 +207,11 @@ impl LoadedModel {
             label: version.label.clone(),
             kind: bundle.kind,
             motion_grid: bundle.manifest.preprocessing.motion_grid(),
-            cnn_grid: bundle.manifest.preprocessing.cnn_grid(),
+            cnn_grid: if bundle.kind == crate::inputs::ModelKind::CnnV3 {
+                pinch_inference::cnn_input::V3_GRID
+            } else {
+                bundle.manifest.preprocessing.cnn_grid()
+            },
             gate: bundle.manifest.preprocessing.gate,
             // The registry is authoritative for the contract and thresholds the model runs under.
             input: version.input.clone(),
@@ -392,6 +396,19 @@ pub(crate) mod tests {
     /// The v2 CNN fixture's trace: its gated scores, as [`expected_motion`].
     pub fn expected_cnn_v2() -> (Vec<PpgSample>, Vec<MotionSample>, Vec<Option<f64>>) {
         expected_in(&cnn_v2_fixture_dir())
+    }
+
+    /// The v3 CNN fixture's pinch model (a network of pinch and fist), approved and active.
+    pub fn loaded_cnn_v3() -> LoadedModel {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ppg_imu_cnn_v3_bundle");
+        let bundle = validate_bundle(&dir, None).unwrap();
+        let version = active_version(&bundle);
+        LoadedModel::load(bundle, &version).unwrap()
+    }
+
+    /// The v3 CNN fixture's trace and its pinch scores, as [`expected_motion`].
+    pub fn expected_cnn_v3() -> (Vec<PpgSample>, Vec<MotionSample>, Vec<Option<f64>>) {
+        expected_in(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ppg_imu_cnn_v3_bundle"))
     }
 
     /// The 25 Hz v2 CNN fixture model, approved and active.

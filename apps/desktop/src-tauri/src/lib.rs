@@ -18,6 +18,7 @@ mod drone;
 mod export_copies;
 mod gesture_library;
 mod gesture_samples;
+mod group_settings;
 mod head_pose;
 mod keep_awake;
 mod label_registry;
@@ -328,6 +329,8 @@ pub fn run() {
             labelling::labelling_model_replay,
             model_lab::set_datasets_sealed,
             model_lab::set_datasets_group,
+            group_settings::get_group_settings,
+            group_settings::set_group_label_columns,
             model_lab::set_dataset_name,
             model_lab::set_dataset_review,
             sealed_test::test_model_on_sealed,

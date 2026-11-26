@@ -159,3 +159,23 @@ describe("training plans", () => {
     expect(earlierRecordings(plan, 3)).toEqual([{ id: "p1", stages: [1, 3] }, { id: "p2", stages: [1] }, { id: "n1", stages: [2] }]);
   });
 });
+
+describe("the v3 CNN", () => {
+  it("sends its gestures and only the merges that apply", async () => {
+    const { CNN_V3_METHOD, CNN_V3_MODEL, mergedOf } = await import("./training");
+    expect(modelDescription("ppg_imu_cnn_v3")).toBe(CNN_V3_MODEL);
+    const request = buildRequest({
+      label: "snap_fingers", datasetIds: ["a"], others: ["everyday_noise"], roles: {}, method: CNN_V3_METHOD,
+      gestures: ["pinch_in", "ow_pinch"],
+      merge: { snap_fingers: ["ow_snap", "pinch_in"], fist: ["ow_fist"] },
+    });
+    expect(request.method).toBe(CNN_V3_METHOD);
+    expect(request.gestures).toEqual(["pinch_in", "ow_pinch"]);
+    // A label that is a gesture itself, or a merge into a gesture not learnt, is not sent.
+    expect(request.merge).toEqual({ snap_fingers: ["ow_snap"] });
+    expect(mergedOf({ fist: ["ow_fist"] }, ["pinch_in"], "snap_fingers")).toBeUndefined();
+    // v2 never merges.
+    expect(buildRequest({ label: "snap_fingers", datasetIds: ["a"], others: [], roles: {}, method: CNN_V2_METHOD, gestures: ["pinch_in"],
+      merge: { snap_fingers: ["ow_snap"] } }).merge).toBeUndefined();
+  });
+});

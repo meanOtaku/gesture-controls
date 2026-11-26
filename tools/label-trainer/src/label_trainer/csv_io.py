@@ -87,9 +87,27 @@ def effective_label(label: str, manual: str) -> str:
     return "" if manual == NO_LABEL else manual
 
 
-def _row_labels(fields_label: list[str] | tuple[str, ...], fields_manual: list[str] | tuple[str, ...] | None) -> np.ndarray:
+# What a row trains on when nothing says otherwise: its hand label, then its recorded one (`effective_label`).
+HAND_THEN_RECORDED: tuple[str, ...] = (MANUAL_LABEL_COLUMN, LABEL_COLUMN)
+LABEL_COLUMNS: tuple[str, ...] = (MANUAL_LABEL_COLUMN, LABEL_COLUMN)
+
+
+def label_from(label: str, manual: str, columns: tuple[str, ...] = HAND_THEN_RECORDED) -> str:
+    """The label a row trains on, read from `columns` in order: the first that has a value. A hand label of `NO_LABEL`
+    clears the row; a row blank in every column has no label. The desktop's `group_settings` chooses `columns` per group."""
+    for column in columns:
+        value = (manual if column == MANUAL_LABEL_COLUMN else label).strip()
+        if value == "":
+            continue
+        return "" if column == MANUAL_LABEL_COLUMN and value == NO_LABEL else value
+    return ""
+
+
+def _row_labels(fields_label: list[str] | tuple[str, ...], fields_manual: list[str] | tuple[str, ...] | None,
+                columns: tuple[str, ...] = HAND_THEN_RECORDED) -> np.ndarray:
     labels = np.empty(len(fields_label), dtype=object)
-    labels[:] = list(fields_label) if fields_manual is None else [effective_label(a, b) for a, b in zip(fields_label, fields_manual)]
+    manual = fields_manual if fields_manual is not None else ("",) * len(fields_label)
+    labels[:] = [label_from(a, b, columns) for a, b in zip(fields_label, manual)]
     return labels
 
 
@@ -98,7 +116,7 @@ def _float_or_nan(raw_value: str) -> float:
 
 
 def _parse_rows_fast(
-    data_rows: list[str], header_index: dict[str, int]
+    data_rows: list[str], header_index: dict[str, int], columns_order: tuple[str, ...] = HAND_THEN_RECORDED
 ) -> tuple[np.ndarray, dict[str, np.ndarray], np.ndarray] | None:
     """Parses a fully valid document in bulk, or returns None if anything is irregular.
 
@@ -119,7 +137,7 @@ def _parse_rows_fast(
             for column in NUMERIC_COLUMNS
         }
         manual = columns[header_index[MANUAL_LABEL_COLUMN]] if MANUAL_LABEL_COLUMN in header_index else None
-        return timestamps_ns, channel_values, _row_labels(columns[header_index[LABEL_COLUMN]], manual)
+        return timestamps_ns, channel_values, _row_labels(columns[header_index[LABEL_COLUMN]], manual, columns_order)
     except (ValueError, OverflowError):
         return None
 
@@ -185,7 +203,8 @@ def _merge_folder(folder: Path) -> str:
     return "\n".join([",".join(HEADER_COLUMNS_V2), *(line for _, _, line in merged)]) + "\n"
 
 
-def load_recording(path: str | Path) -> Recording:
+def load_recording(path: str | Path, label_columns: tuple[str, ...] = HAND_THEN_RECORDED) -> Recording:
+    """A recording as training reads it, each row labelled from `label_columns` in order (`label_from`)."""
     path = Path(path)
     text = _merge_folder(path) if path.is_dir() else path.read_text(encoding="utf-8")
     all_lines = text.splitlines()
@@ -216,7 +235,7 @@ def load_recording(path: str | Path) -> Recording:
     # document that satisfies the whole contract; on *any* irregularity it declines
     # and the checked row-by-row path below runs instead, so every error message
     # (with its line number) is produced by exactly the code that always produced it.
-    fast = _parse_rows_fast(data_rows, header_index)
+    fast = _parse_rows_fast(data_rows, header_index, label_columns)
     if fast is not None:
         timestamps_ns, channel_values, raw_labels = fast
         return Recording(
@@ -272,9 +291,9 @@ def load_recording(path: str | Path) -> Recording:
                     f"{path}:{line_number}: malformed {column!r} value {raw_value!r}"
                 ) from exc
 
-        # An empty label is time between gestures: no gesture is held there. A manual label wins.
+        # An empty label is time between gestures: no gesture is held there. The first chosen column with a value wins.
         manual = fields[header_index[MANUAL_LABEL_COLUMN]] if MANUAL_LABEL_COLUMN in header_index else ""
-        raw_labels[row_offset] = effective_label(fields[header_index[LABEL_COLUMN]], manual)
+        raw_labels[row_offset] = label_from(fields[header_index[LABEL_COLUMN]], manual, label_columns)
 
     # Sequence numbers come from independent per-channel counters on the
     # recorder side (orientation vs. PPG batches), so they are not globally

@@ -8,6 +8,8 @@
 //! * [`ModelKind::CnnV2`], the v2 CNN Model Lab can also train: the same channels plus the accelerometer's jerk envelope
 //!   at 100 Hz ([`pinch_inference::cnn_input::inputs_v2`]), one branch per sensor ([`crate::cnn_branches`]), behind a peak
 //!   gate its manifest sets ([`crate::bundle::Gate`]).
+//! * [`ModelKind::CnnV3`], the v3 CNN: many gestures from your recordings and other people's, 1.5 s scaled against
+//!   itself with a pulse-present channel ([`pinch_inference::cnn_input::inputs_v3`]), its pulse branch gated by it.
 //! * [`ModelKind::Cnn`], the earlier CNN: the same network and inputs scaled by a rolling mean and deviation, which a burst
 //!   of motion upsets for 10 s. Versions trained on it keep running as they were.
 //! * [`ModelKind::PpgOnly`], the earlier model: the pulse sensor's features alone. Versions trained before the motion model
@@ -29,6 +31,11 @@ pub const PPG_IMU_PREPROCESSING: &str = "ppg_imu_onset";
 pub const CNN_PREPROCESSING: &str = "ppg_imu_cnn";
 pub const CNN_MEDIAN_PREPROCESSING: &str = "ppg_imu_cnn_median";
 pub const CNN_V2_PREPROCESSING: &str = "ppg_imu_cnn_v2";
+pub const CNN_V3_PREPROCESSING: &str = "ppg_imu_cnn_v3";
+/// The history a v3 decision reads: its 1.5 s window, which it is scaled against.
+pub const CNN_V3_WINDOW_MS: u32 = 1_500;
+/// The fewest pulse samples a v3 window needs: one, as the pulse is optional to it.
+pub const CNN_V3_MIN_SAMPLES: u32 = 1;
 /// The history a CNN decision reads: its grid of 10.96 s, rounded up.
 pub const CNN_WINDOW_MS: u32 = 11_000;
 
@@ -47,6 +54,7 @@ pub enum ModelKind {
     Cnn,
     CnnMedian,
     CnnV2,
+    CnnV3,
 }
 
 impl ModelKind {
@@ -58,6 +66,7 @@ impl ModelKind {
             CNN_PREPROCESSING => Some(Self::Cnn),
             CNN_MEDIAN_PREPROCESSING => Some(Self::CnnMedian),
             CNN_V2_PREPROCESSING => Some(Self::CnnV2),
+            CNN_V3_PREPROCESSING => Some(Self::CnnV3),
             _ => None,
         }
     }
@@ -69,6 +78,7 @@ impl ModelKind {
             Self::Cnn => CNN_PREPROCESSING,
             Self::CnnMedian => CNN_MEDIAN_PREPROCESSING,
             Self::CnnV2 => CNN_V2_PREPROCESSING,
+            Self::CnnV3 => CNN_V3_PREPROCESSING,
         }
     }
 
@@ -77,7 +87,7 @@ impl ModelKind {
         match self {
             Self::PpgOnly | Self::PpgImu => crate::bundle::MODEL_FORMAT,
             Self::Cnn | Self::CnnMedian => crate::bundle::CNN_MODEL_FORMAT,
-            Self::CnnV2 => crate::bundle::CNN_BRANCHES_MODEL_FORMAT,
+            Self::CnnV2 | Self::CnnV3 => crate::bundle::CNN_BRANCHES_MODEL_FORMAT,
         }
     }
 
@@ -86,7 +96,7 @@ impl ModelKind {
         match self {
             Self::PpgOnly | Self::PpgImu => None,
             Self::Cnn => Some(Scaling::Rolling),
-            Self::CnnMedian | Self::CnnV2 => Some(Scaling::Median),
+            Self::CnnMedian | Self::CnnV2 | Self::CnnV3 => Some(Scaling::Median),
         }
     }
 
@@ -98,7 +108,7 @@ impl ModelKind {
     pub fn sources(self) -> Vec<StreamSource> {
         match self {
             Self::PpgOnly => vec![StreamSource::WatchPpg],
-            Self::PpgImu | Self::Cnn | Self::CnnMedian | Self::CnnV2 => {
+            Self::PpgImu | Self::Cnn | Self::CnnMedian | Self::CnnV2 | Self::CnnV3 => {
                 vec![StreamSource::WatchPpg, StreamSource::WatchOrientation]
             }
         }
@@ -110,6 +120,7 @@ impl ModelKind {
             Self::PpgImu => &PPG_IMU_FEATURE_NAMES,
             Self::Cnn | Self::CnnMedian => &cnn_input::FEATURE_NAMES,
             Self::CnnV2 => &cnn_input::V2_FEATURE_NAMES,
+            Self::CnnV3 => &cnn_input::V3_FEATURE_NAMES,
         }
     }
 
@@ -119,6 +130,7 @@ impl ModelKind {
             Self::PpgImu => ppg_onset::FEATURE_COUNT + imu_onset::FEATURE_COUNT,
             Self::Cnn | Self::CnnMedian => cnn_input::FEATURE_COUNT,
             Self::CnnV2 => cnn_input::V2_CHANNELS * cnn_input::CnnGrid::HZ_100.window,
+            Self::CnnV3 => cnn_input::V3_CHANNELS * cnn_input::V3_GRID.window,
         }
     }
 
@@ -150,7 +162,8 @@ impl ModelKind {
             window_ms: self.window_ms(),
             stride_ms: STRIDE_MS,
             max_gap_ms: ppg_onset::MAX_GAP_MS as u32,
-            min_samples: MIN_WINDOW_SAMPLES,
+            // A v3 window may have no pulse at all: it decides whenever the motion is whole.
+            min_samples: if self == Self::CnnV3 { CNN_V3_MIN_SAMPLES } else { MIN_WINDOW_SAMPLES },
         }
     }
 }
@@ -161,6 +174,7 @@ impl ModelKind {
         match self {
             Self::PpgOnly | Self::PpgImu => WINDOW_MS,
             Self::Cnn | Self::CnnMedian | Self::CnnV2 => CNN_WINDOW_MS,
+            Self::CnnV3 => CNN_V3_WINDOW_MS,
         }
     }
 }

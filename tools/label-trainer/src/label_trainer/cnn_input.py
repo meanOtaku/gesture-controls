@@ -285,3 +285,74 @@ def inputs(motion_ts_ns: np.ndarray, motion: np.ndarray, pulse_ts_ns: np.ndarray
     bad = ~ok | ~np.isfinite(out).all(axis=1) | ~whole
     out[bad] = np.nan
     return out
+
+
+# ---- CNN v3 (`cnn_v3.py`): 1.5 s of motion and pulse scaled against itself, with a pulse-present channel ----
+# The window is scaled by its own median and spread (a grid with no history: nothing before it, no moving-wrist ticks left
+# out), so a short clip from another dataset reads as a long recording does. Research:
+# `docs/research/artifacts/cnn-v3-step-a-2026-11/` and `docs/architecture/cnn-v3-design.md`.
+V3_HZ = 100
+V3_WINDOW_TICKS = 150
+V3_GRID = Grid(10_000_000, V3_WINDOW_TICKS, 1, 30, 50)
+# 1 on every tick when the pulse was measured over the whole window (no gap, no tick before its first sample); 0 when it
+# was not, and then the three pulse channels are 0.5, the value pulse blanking gives them.
+PULSE_PRESENT_CHANNEL = "pulse_present"
+V3_CHANNELS = (*V2_CHANNELS, PULSE_PRESENT_CHANNEL)
+# A recording with no pulse at all is decided on every V3_MOTION_STRIDE-th motion sample (25 Hz, as the pulse is).
+V3_MOTION_STRIDE = 4
+
+
+def v3_feature_names() -> tuple[str, ...]:
+    """The v3 inputs' names: `cnn_{channel}_t{tick:03d}` for `V3_CHANNELS`, channel by channel, oldest tick first."""
+    digits = len(str(V3_WINDOW_TICKS - 1))
+    return tuple(f"cnn_{channel}_t{tick:0{digits}d}" for channel in V3_CHANNELS for tick in range(V3_WINDOW_TICKS))
+
+
+def v3_decisions(pulse_ts_ns: np.ndarray, motion_ts_ns: np.ndarray) -> np.ndarray:
+    """Where a v3 model decides in a recording: at each pulse sample, as live; with no pulse, every V3_MOTION_STRIDE-th
+    motion sample."""
+    pulse_ts_ns = np.asarray(pulse_ts_ns, dtype=np.int64)
+    if len(pulse_ts_ns):
+        return pulse_ts_ns
+    return np.asarray(motion_ts_ns, dtype=np.int64)[::V3_MOTION_STRIDE]
+
+
+def inputs_v3(motion_ts_ns: np.ndarray, motion: np.ndarray, pulse_ts_ns: np.ndarray, pulse: np.ndarray,
+              decisions_ns: np.ndarray, chunk: int = 1024) -> np.ndarray:
+    """(decisions, 11 x V3_WINDOW_TICKS) v3 inputs: the six motion channels, the three pulse channels, the jerk envelope and
+    pulse-present, each window against its own median and spread. A row of NaN where the motion has a gap or starts after
+    the window's first tick; where the pulse does, the row has no pulse instead (`PULSE_PRESENT_CHANNEL`). Mirrored by
+    `crates/pinch-inference/src/cnn_input.rs` (`inputs_v3`)."""
+    g = V3_GRID
+    motion_ts_ns = np.asarray(motion_ts_ns, dtype=np.int64)
+    pulse_ts_ns = np.asarray(pulse_ts_ns, dtype=np.int64)
+    motion = np.asarray(motion, dtype=np.float64).reshape(-1, 6)
+    pulse = np.asarray(pulse, dtype=np.float64).reshape(-1, 3)
+    decisions_ns = np.asarray(decisions_ns, dtype=np.int64)
+    out = np.full((len(decisions_ns), len(V3_CHANNELS) * g.window), np.nan)
+    if len(motion_ts_ns) == 0 or len(decisions_ns) == 0:
+        return out
+    motion_ok = _gap_free(motion_ts_ns, decisions_ns, g)
+    pulse_ok = _gap_free(pulse_ts_ns, decisions_ns, g) if len(pulse_ts_ns) else np.zeros(len(decisions_ns), dtype=bool)
+    for start in range(0, len(decisions_ns), chunk):
+        part = slice(start, start + chunk)
+        d = decisions_ns[part]
+        mg = _held(motion_ts_ns, motion, d, g)
+        whole = np.isfinite(mg).all(axis=(1, 2)) & motion_ok[part]
+        mg = np.nan_to_num(mg)
+        m = _median_scaled(mg, False, None, g)
+        env = _median_scaled_floor(_envelope_grid(mg, V3_HZ), np.array([ENVELOPE_FLOOR_PER_HZ * V3_HZ]),
+                                   np.zeros((len(d), g.window), dtype=bool), g)
+        p = np.full((len(d), g.window, 3), 0.5)
+        present = pulse_ok[part].copy()
+        if len(pulse_ts_ns) and present.any():
+            pg = _held(pulse_ts_ns, pulse, d, g)
+            present &= np.isfinite(pg).all(axis=(1, 2))
+            scaled = _median_scaled(np.nan_to_num(pg), True, None, g)
+            present &= np.isfinite(scaled).all(axis=(1, 2))
+            p[present] = scaled[present]
+        mask = np.repeat(present.astype(np.float64)[:, None, None], g.window, axis=1)
+        rows = np.concatenate([m, p, env, mask], axis=2).transpose(0, 2, 1).reshape(len(d), -1)
+        rows[~whole] = np.nan
+        out[part] = rows
+    return out

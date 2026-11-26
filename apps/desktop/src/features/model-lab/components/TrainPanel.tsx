@@ -12,7 +12,7 @@ import { Checkbox } from "../../../components/ui/checkbox";
 import { Label } from "../../../components/ui/label";
 import { useSessionState } from "../hooks/useSessionState";
 import { useTrainingRun } from "../hooks/useTrainingRun";
-import { CNN_METHOD, CNN_MODEL, CNN_V2_METHOD, CNN_V2_MODEL, PULSE_MODEL, TREES_METHOD, V2_DEFAULT_RATE, V2_RATES, V2_RATE_LABEL, buildRequest, defaultStages, hasLabel, otherLabels, recordingsWithLabel, stagesForRequest, type OtherRole, type StageDraft, type StartPoint, type TrainMethod, type TrainPlan, type TrainerEnvironment } from "../training";
+import { CNN_METHOD, CNN_MODEL, CNN_V2_METHOD, CNN_V2_MODEL, CNN_V3_METHOD, CNN_V3_MODEL, MAX_GESTURES_OF, learnsSeveral, PULSE_MODEL, TREES_METHOD, V2_DEFAULT_RATE, V2_RATES, V2_RATE_LABEL, buildRequest, defaultStages, hasLabel, otherLabels, recordingsWithLabel, stagesForRequest, type OtherRole, type StageDraft, type StartPoint, type TrainMethod, type TrainPlan, type TrainerEnvironment } from "../training";
 import { inTreeOrder } from "../../labels/gestures";
 import { GestureMultiSelect } from "./GestureMultiSelect";
 import { TrainingPlanEditor } from "./TrainingPlanEditor";
@@ -57,6 +57,8 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
   const [alsoGestures, setAlsoGestures] = useSessionState<string[]>("train.gestures", []);
   // CNN v2: the rate its grid reads the motion and pulse at.
   const [v2Rate, setV2Rate] = useSessionState<number>("train.motionHz", V2_DEFAULT_RATE);
+  // CNN v3: labels that train as one of its gestures, by that gesture (one gesture from two datasets).
+  const [merge, setMerge] = useSessionState<Record<string, string[]>>("train.merge", {});
   const [plan, setPlan] = useState<TrainPlan | null>(null);
   const [environment, setEnvironment] = useState<TrainerEnvironment | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -72,12 +74,20 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
   const usableKey = usable.map((label) => label.id).join(",");
   const alsoTicked = useMemo(() => alsoGestures.filter((id) => id !== target && usableKey.split(",").includes(id)), [alsoGestures, target, usableKey]);
   const chosenGestures = useMemo(() => (target === "" ? [] : [target, ...alsoTicked]), [target, alsoTicked]);
-  const learnt = useMemo(() => (method === CNN_V2_METHOD ? alsoTicked : []), [method, alsoTicked]);
+  const learnt = useMemo(() => (learnsSeveral(method) ? alsoTicked : []), [method, alsoTicked]);
   const multi = learnt.length > 0;
   // Several ticked with a model that learns one gesture: only the first is taught.
-  const ignoredGestures = method === CNN_V2_METHOD ? [] : alsoTicked;
-  // A gesture learnt too is not "something else": it has no role to choose.
-  const others = useMemo(() => otherLabels(datasets, selected, target).filter((label) => !learnt.includes(label)), [datasets, selected, target, learnt]);
+  const ignoredGestures = learnsSeveral(method) ? [] : alsoTicked;
+  const mostGestures = MAX_GESTURES_OF[method];
+  // CNN v3: the merges for the gestures being learnt, and every label merged into one of them.
+  const merges = useMemo(() => {
+    if (method !== CNN_V3_METHOD) return {};
+    return Object.fromEntries(chosenGestures.map((g) => [g, (merge[g] ?? []).filter((l) => !chosenGestures.includes(l))] as const).filter(([, l]) => l.length > 0));
+  }, [method, merge, chosenGestures]);
+  const mergedLabels = useMemo(() => Object.values(merges).flat(), [merges]);
+  // A gesture learnt too, or a label merged into one, is not "something else": it has no role to choose.
+  const inRecordings = useMemo(() => otherLabels(datasets, selected, target).filter((label) => !learnt.includes(label)), [datasets, selected, target, learnt]);
+  const others = useMemo(() => inRecordings.filter((label) => !mergedLabels.includes(label)), [inRecordings, mergedLabels]);
   const chosen = useMemo(() => candidates.filter((dataset) => selected.has(dataset.id)), [candidates, selected]);
   const planStages = useMemo(() => (staged && method === CNN_METHOD ? stagesForRequest(stages, selected) : undefined), [staged, method, stages, selected]);
   const startPoint = method === CNN_V2_METHOD && !multi ? startPoints.find((point) => point.versionId === startFrom) ?? null : null;
@@ -85,7 +95,7 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
   // A model continued from keeps the rate it was trained at.
   const rate = startPoint?.motionHz ?? ((V2_RATES as readonly number[]).includes(v2Rate) ? v2Rate : V2_DEFAULT_RATE);
   const motionHz = method === CNN_V2_METHOD ? rate : undefined;
-  const request = useMemo(() => target === "" ? null : buildRequest({ label: target, datasetIds: [...selected], others, roles, research, labelOffsetMs: labelOffset, method, hardNegatives, stages: planStages, startFrom: continuedFrom, gestures: learnt, motionHz }), [target, selected, others, roles, research, labelOffset, method, hardNegatives, planStages, continuedFrom, learnt, motionHz]);
+  const request = useMemo(() => target === "" ? null : buildRequest({ label: target, datasetIds: [...selected], others, roles, research, labelOffsetMs: labelOffset, method, hardNegatives, stages: planStages, startFrom: continuedFrom, gestures: learnt, motionHz, merge: merges }), [target, selected, others, roles, research, labelOffset, method, hardNegatives, planStages, continuedFrom, learnt, motionHz, merges]);
   // What the model continued from trained on and is not chosen now: left out, it may forget what it learnt there.
   const dropped = startPoint ? startPoint.trainedOn.filter((id) => !selected.has(id)).length : 0;
   const requestKey = JSON.stringify(request);
@@ -111,7 +121,7 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
     setPlan(null);
     const timer = window.setTimeout(() => { void invoke<TrainPlan>("plan_label_training", { request })
       .then((next) => { if (!stale) setPlan(next); })
-      .catch((err) => { if (!stale) setPlan({ train: [], evaluation: [], problem: String(err), inputs: method === CNN_METHOD ? CNN_MODEL.inputs : method === CNN_V2_METHOD ? CNN_V2_MODEL.inputs : PULSE_MODEL.inputs }); });
+      .catch((err) => { if (!stale) setPlan({ train: [], evaluation: [], problem: String(err), inputs: method === CNN_METHOD ? CNN_MODEL.inputs : method === CNN_V2_METHOD ? CNN_V2_MODEL.inputs : method === CNN_V3_METHOD ? CNN_V3_MODEL.inputs : PULSE_MODEL.inputs }); });
     }, 150);
     return () => { stale = true; window.clearTimeout(timer); };
     // `requestKey` stands for every part of `request`.
@@ -157,7 +167,9 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
       run.clearResult();
     }
     setAlsoGestures(next.slice(1));
-    if (next.length > 1 && method !== CNN_V2_METHOD) setMethod(CNN_V2_METHOD);
+    // More than v2 can learn at once: CNN v3, which has no limit of six.
+    if (next.length > (MAX_GESTURES_OF[CNN_V2_METHOD] ?? 6) && method !== CNN_V3_METHOD) setMethod(CNN_V3_METHOD);
+    else if (next.length > 1 && !learnsSeveral(method)) setMethod(CNN_V2_METHOD);
   };
 
   const chooseTarget = (label: string) => {
@@ -228,6 +240,7 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
               <optgroup label="CNNs">
                 <option value={CNN_METHOD}>{CNN_MODEL.name}</option>
                 <option value={CNN_V2_METHOD}>{CNN_V2_MODEL.name}</option>
+                <option value={CNN_V3_METHOD}>{CNN_V3_MODEL.name}</option>
               </optgroup>
               <optgroup label="Older">
                 <option value={TREES_METHOD}>{PULSE_MODEL.name} (trees)</option>
@@ -249,12 +262,19 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
               </p>
             </div>
           )}
-          <p className="field-hint">{(method === CNN_V2_METHOD ? CNN_V2_MODEL : method === CNN_METHOD ? CNN_MODEL : PULSE_MODEL).tagline}{method === CNN_V2_METHOD ? <> <Badge variant="outline">new</Badge></> : null}</p>
+          <p className="field-hint">{(method === CNN_V3_METHOD ? CNN_V3_MODEL : method === CNN_V2_METHOD ? CNN_V2_MODEL : method === CNN_METHOD ? CNN_MODEL : PULSE_MODEL).tagline}{method === CNN_V3_METHOD ? <> <Badge variant="outline">new</Badge></> : null}</p>
           {/* Always drawn, so the details read the same whether open or not. */}
           <details className="inline-menu">
             <summary>About this model</summary>
             <div className="inline-menu-body flex-col items-start">
-              {method === CNN_V2_METHOD ? (
+              {method === CNN_V3_METHOD ? (
+                <>
+                  <p className="field-hint">{CNN_V3_MODEL.summary} {CNN_V3_MODEL.trainingNote}</p>
+                  <p className="field-hint">
+                    In the offline test, trained with OpenWatch and tested on your sessions it never saw, it caught {<AnimatedNumber value={Math.round(CNN_V3_MODEL.research.snapCaught * 100)} />}% of snaps at 2 false activations an hour, against {Math.round(CNN_V3_MODEL.research.baselineSnapCaught * 100)}% for CNN v2, with pinch in about the same and pinch out a little lower. On OpenWatch people it never saw, it named the right one of {CNN_V3_MODEL.research.gestures} gestures {Math.round(CNN_V3_MODEL.research.otherPeopleTop1 * 100)}% of the time. Training one does not change the models you have.
+                  </p>
+                </>
+              ) : method === CNN_V2_METHOD ? (
                 <>
                   <p className="field-hint">{CNN_V2_MODEL.summary} {CNN_V2_MODEL.trainingNote}</p>
                   <p className="field-hint">
@@ -289,14 +309,34 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
             options={inTreeOrder(usable).map(({ label, depth }) => ({ id: label.id, displayName: label.displayName, depth }))} value={chosenGestures} onChange={chooseGestures} />
           {usable.length === 0 ? (
             <p className="field-hint">Add a label on the Labels page first.</p>
+          ) : mostGestures !== undefined && chosenGestures.length > mostGestures ? (
+            <p className="field-hint"><strong>{method === CNN_V2_METHOD ? "CNN v2" : "This model"} learns at most {mostGestures} gestures at once.</strong> Untick some{method === CNN_V2_METHOD ? ", or choose CNN v3, which learns up to 64" : ""}.</p>
           ) : multi ? (
             <p className="field-hint">One network learns {chosenGestures.join(", ")} together: they compete, so one movement is taken for one of them at most. Each gets its own model under Models, with its own cut-off, to activate on its own, and each is tested on the same recordings; Inspect shows which gesture is mistaken for which. It trains from scratch.</p>
           ) : ignoredGestures.length > 0 ? (
-            <p className="field-hint"><strong>Only CNN v2 learns several gestures in one model:</strong> with this model only {target} is taught. Choose CNN v2 to teach {chosenGestures.join(", ")} together.</p>
+            <p className="field-hint"><strong>Only CNN v2 and v3 learn several gestures in one model:</strong> with this model only {target} is taught. Choose one of them to teach {chosenGestures.join(", ")} together.</p>
           ) : (
             <p className="field-hint">Tick one gesture for a model of its own, or several for one CNN v2 that learns them together, so they compete instead of all going off on one movement.</p>
           )}
         </div>
+        {method === CNN_V3_METHOD && target !== "" && (
+          <section aria-label="Merged labels" className="flex flex-col gap-2 rounded-md border p-3 text-sm">
+            <div className="field-head"><Label>Also learn each gesture from</Label></div>
+            <p className="field-hint">The same gesture from another dataset, under its own label (OpenWatch's ow_snap is your snap): merged, it trains as your gesture, so the model learns the gesture and not whose watch recorded it.</p>
+            {chosenGestures.map((gesture) => {
+              const taken = Object.entries(merges).filter(([g]) => g !== gesture).flatMap(([, l]) => l);
+              const options = inRecordings.filter((label) => !taken.includes(label));
+              return (
+                <div key={gesture} className="field">
+                  <div className="field-head"><span>{labels.find((l) => l.id === gesture)?.displayName ?? gesture}</span></div>
+                  <GestureMultiSelect label={`Labels that train as ${gesture}`} placeholder="Only its own label" catalogue={labels} disabled={running !== null}
+                    options={options.map((id) => ({ id, displayName: labels.find((l) => l.id === id)?.displayName ?? id }))}
+                    value={merges[gesture] ?? []} onChange={(next) => setMerge((was) => ({ ...was, [gesture]: next }))} />
+                </div>
+              );
+            })}
+          </section>
+        )}
 
         {target !== "" && method === CNN_V2_METHOD && !multi && (
           <div className="field">

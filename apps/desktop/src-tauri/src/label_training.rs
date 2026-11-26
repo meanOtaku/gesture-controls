@@ -57,6 +57,9 @@ pub(crate) const CNN_BACKEND: &str = "ppg-imu-cnn";
 /// training and a peak gate (docs/research/artifacts/pinch-cnn-v2-2026-11). A model type of its own beside the CNN: the
 /// CNN and its versions are unchanged. Needs PyTorch too.
 pub(crate) const CNN_V2_BACKEND: &str = "ppg-imu-cnn-v2";
+/// The v3 CNN (the trainer's `CNN_V3_BACKEND`): many gestures in one network, from your recordings and other people's,
+/// which may have no pulse (docs/architecture/cnn-v3-design.md). A model type of its own: v1 and v2 are unchanged.
+pub(crate) const CNN_V3_BACKEND: &str = "ppg-imu-cnn-v3";
 /// The trees' seed (the research's).
 const SEED: u32 = 17;
 
@@ -97,10 +100,16 @@ pub struct TrainRequest {
     /// CNN v2 only: the rate its grid reads the motion and pulse at, one of [`V2_RATES`]. Absent: [`MOTION_HZ`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_hz: Option<u32>,
+    /// CNN v3 only: labels that train as one of its gestures, by that gesture (`snap_fingers: [ow_snap]`): one gesture from
+    /// two sources. The trainer reads them as the gesture.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merge: BTreeMap<String, Vec<String>>,
 }
 
 /// At most this many gestures in one multi-gesture model (the trainer's `MAX_GESTURES`).
 pub const MAX_GESTURES: usize = 6;
+/// At most this many in one v3 CNN (the trainer's `cnn_v3.MAX_GESTURES`).
+pub const MAX_GESTURES_V3: usize = 64;
 
 /// A v2 CNN to continue training from, as the trainer is told of it (`startFrom`).
 #[derive(Debug, Clone, PartialEq)]
@@ -384,7 +393,7 @@ fn check_motion_hz(request: &TrainRequest, backend: &str) -> Result<u32, String>
 /// Every trainer backend this app trains with. The start-up purge in `label_runtime` keeps the runs and models whose inputs
 /// are what one of these reads, so a backend added to `method_named` without being listed here would have its models
 /// deleted at the next start (the CNN v2's were, until it was listed; a test there checks every entry).
-pub(crate) const TRAINED_BACKENDS: [&str; 3] = [BACKEND, CNN_BACKEND, CNN_V2_BACKEND];
+pub(crate) const TRAINED_BACKENDS: [&str; 4] = [BACKEND, CNN_BACKEND, CNN_V2_BACKEND, CNN_V3_BACKEND];
 
 /// What a model trained with `backend` reads, or None for a backend this app does not train with.
 pub(crate) fn trained_contract(backend: &str) -> Option<InputContract> {
@@ -418,6 +427,7 @@ fn method_named(method: Option<&str>) -> Result<(&'static str, InputContract), S
         None | Some(BACKEND) => Ok((BACKEND, pinch_start_contract())),
         Some(CNN_BACKEND) => Ok((CNN_BACKEND, cnn_contract_100())),
         Some(CNN_V2_BACKEND) => Ok((CNN_V2_BACKEND, cnn_v2_contract())),
+        Some(CNN_V3_BACKEND) => Ok((CNN_V3_BACKEND, label_inference::cnn_v3_contract())),
         Some(other) => Err(format!("there is no training method '{other}'")),
     }
 }
@@ -453,6 +463,11 @@ struct Checked {
     gestures: Vec<LabelId>,
     /// The rate the model reads at (`check_motion_hz`).
     motion_hz: u32,
+    /// The label columns each recording trains from, in order, by its group (`group_settings`), set by `recordings_for`.
+    /// A recording not listed trains as runs did before groups had a setting: hand label, then recorded.
+    label_columns: BTreeMap<String, Vec<String>>,
+    /// CNN v3: the labels that train as each gesture (`check_merge`).
+    merge: BTreeMap<String, Vec<String>>,
 }
 
 impl Checked {
@@ -606,6 +621,8 @@ fn check_request(
         train_only: Vec::new(),
         gestures,
         motion_hz,
+        label_columns: BTreeMap::new(),
+        merge: request.merge.clone(),
     })
 }
 
@@ -618,11 +635,17 @@ fn check_gestures(
     target: &LabelId,
     entries: &mut BTreeMap<LabelId, ExampleRole>,
 ) -> Result<Vec<LabelId>, String> {
+    if backend == CNN_V3_BACKEND && request.gestures.is_empty() {
+        return Err("CNN v3 learns two or more gestures in one model: tick the others it learns".into());
+    }
     if request.gestures.is_empty() {
+        if !request.merge.is_empty() {
+            return Err("only CNN v3 merges labels into one gesture".into());
+        }
         return Ok(Vec::new());
     }
-    if backend != CNN_V2_BACKEND {
-        return Err("only CNN v2 can learn several gestures in one model: choose CNN v2".into());
+    if backend != CNN_V2_BACKEND && backend != CNN_V3_BACKEND {
+        return Err("only CNN v2 and v3 can learn several gestures in one model: choose one of them".into());
     }
     if request.start_from.is_some() || !request.stages.is_empty() {
         return Err(
@@ -652,12 +675,49 @@ fn check_gestures(
         }
         gestures.push(gesture);
     }
-    if gestures.len() > MAX_GESTURES {
-        return Err(format!(
-            "a multi-gesture model learns at most {MAX_GESTURES} gestures"
-        ));
+    let most = if backend == CNN_V3_BACKEND { MAX_GESTURES_V3 } else { MAX_GESTURES };
+    if gestures.len() > most {
+        return Err(format!("this model learns at most {most} gestures"));
     }
+    check_merge(request, backend, &gestures, entries)?;
     Ok(gestures)
+}
+
+/// A v3 request's merged labels, checked: each by one of its gestures, none a gesture or merged twice, none left out. Each
+/// is "something else" in the mapping, so the recordings holding it can be chosen; the trainer reads it as its gesture.
+fn check_merge(
+    request: &TrainRequest,
+    backend: &str,
+    gestures: &[LabelId],
+    entries: &mut BTreeMap<LabelId, ExampleRole>,
+) -> Result<(), String> {
+    if request.merge.is_empty() {
+        return Ok(());
+    }
+    if backend != CNN_V3_BACKEND {
+        return Err("only CNN v3 merges labels into one gesture: choose CNN v3".into());
+    }
+    let mut merged = std::collections::BTreeSet::new();
+    for (gesture, labels) in &request.merge {
+        let gesture = label_id(gesture)?;
+        if !gestures.contains(&gesture) {
+            return Err(format!("'{gesture}' is not one of the gestures, so nothing can merge into it"));
+        }
+        for raw in labels {
+            let label = label_id(raw)?;
+            if gestures.contains(&label) {
+                return Err(format!("'{raw}' is a gesture of its own, so it cannot also merge into '{gesture}'"));
+            }
+            if !merged.insert(label.clone()) {
+                return Err(format!("'{raw}' is merged into two gestures"));
+            }
+            if entries.get(&label) == Some(&ExampleRole::Exclude) {
+                return Err(format!("'{raw}' is left out, so it cannot merge into '{gesture}'"));
+            }
+            entries.insert(label, ExampleRole::Negative);
+        }
+    }
+    Ok(())
 }
 
 fn recordings_ids(recordings: &[RecordingInfo]) -> Vec<String> {
@@ -722,6 +782,8 @@ fn build_spec(
         "labelOffsetMs": checked.label_offset_ms,
         "labelTiming": checked.label_timing,
         "motionHz": checked.motion_hz,
+        // The label columns each recording trains from, in order (`group_settings`), kept with the run.
+        "labelColumns": checked.label_columns,
         // Recordings of one session, by the session's first recording, and where each starts deciding (`session_plan`).
         "sessions": checked.sessions.iter().flat_map(|set| set.iter().map(move |id| (id.to_string(), set[0].to_string()))).collect::<BTreeMap<_, _>>(),
         "decideFromNs": checked.decide_from_ns,
@@ -730,6 +792,8 @@ fn build_spec(
         "steadyStarts": false,
         "stages": spec_stages(&checked.stages, &ids(&split.train).into_iter().collect()),
         "gestures": (!checked.gestures.is_empty()).then(|| checked.gestures.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        // CNN v3: labels that train as one of its gestures (`check_merge`).
+        "merge": (!checked.merge.is_empty()).then_some(&checked.merge),
         "startFrom": checked.start_from.as_ref().map(|point| serde_json::json!({
             "model": point.model,
             "name": point.name,
@@ -904,6 +968,8 @@ fn recordings_for(app: &AppHandle, request: &TrainRequest) -> Result<Checked, St
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     checked.decide_from_ns = decide_from_ns;
+    let groups = crate::group_settings::load(app)?;
+    checked.label_columns = label_columns_of(&checked.recordings, &index.datasets, &groups);
     if let Some(version) = &request.start_from {
         if checked.backend != CNN_V2_BACKEND {
             return Err("only a v2 CNN can continue from a trained model: choose CNN v2".into());
@@ -929,6 +995,49 @@ fn recordings_for(app: &AppHandle, request: &TrainRequest) -> Result<Checked, St
         checked.start_from = Some(point);
     }
     Ok(checked)
+}
+
+/// The label columns each chosen recording trains from, by its group.
+fn label_columns_of(
+    recordings: &[RecordingInfo],
+    datasets: &[DatasetSummary],
+    groups: &crate::group_settings::GroupSettings,
+) -> BTreeMap<String, Vec<String>> {
+    recordings
+        .iter()
+        .map(|r| {
+            let group = datasets
+                .iter()
+                .find(|d| d.id == r.id.as_str())
+                .and_then(|d| d.group.as_deref());
+            (r.id.to_string(), groups.columns_for(group))
+        })
+        .collect()
+}
+
+/// The label columns of the run's recordings by group, for the training history, when any differs from what every run
+/// used before groups had a setting (hand label, then recorded). None when none does, so older runs do not read as changed.
+fn label_columns_param(
+    checked: &Checked,
+    datasets: &[DatasetSummary],
+) -> Option<serde_json::Value> {
+    let legacy: Vec<String> = crate::group_settings::HAND_THEN_RECORDED
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    if checked.label_columns.values().all(|c| *c == legacy) {
+        return None;
+    }
+    let mut by_group: BTreeMap<String, &Vec<String>> = BTreeMap::new();
+    for (id, columns) in &checked.label_columns {
+        let group = datasets
+            .iter()
+            .find(|d| &d.id == id)
+            .and_then(|d| d.group.clone())
+            .unwrap_or_default();
+        by_group.insert(group, columns);
+    }
+    Some(serde_json::json!(by_group))
 }
 
 /// The chosen recordings that the model continued from trained on: they may only train, so the new model and the old one
@@ -1110,7 +1219,7 @@ fn split_copies(recordings: &[(String, Vec<i64>)], sets: Vec<Vec<String>>) -> Sa
 fn trainer_command(backend: &str) -> Command {
     let mut command = Command::new("uv");
     command.args(["run", "--project", TRAINER_PROJECT_DIR]);
-    if backend == CNN_BACKEND || backend == CNN_V2_BACKEND {
+    if backend == CNN_BACKEND || backend == CNN_V2_BACKEND || backend == CNN_V3_BACKEND {
         command.args(["--extra", "cnn"]);
     }
     command.arg("label-classifier-train");
@@ -1370,6 +1479,7 @@ pub async fn start_label_training(
         }
     }
     let checked = recordings_for(&app, &request)?;
+    let label_columns = label_columns_param(&checked, &load_index(&app).datasets);
     let known = labels_known_to_training(crate::label_registry::catalogue_ids(&app));
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let unique = Uuid::new_v4().simple().to_string()[..10].to_string();
@@ -1406,6 +1516,10 @@ pub async fn start_label_training(
                     "stages".to_string(),
                     serde_json::to_value(&checked.stages).unwrap_or_default(),
                 )
+            }))
+            .chain(label_columns.map(|columns| ("labelColumns".to_string(), columns)))
+            .chain((!checked.merge.is_empty()).then(|| {
+                ("merge".to_string(), serde_json::json!(checked.merge))
             }))
             .chain(checked.start_from.as_ref().map(|point| {
                 (
@@ -1924,6 +2038,7 @@ mod tests {
             start_from: None,
             gestures: vec![],
             motion_hz: None,
+            merge: BTreeMap::new(),
         }
     }
 
@@ -2367,6 +2482,38 @@ mod tests {
     }
 
     #[test]
+    fn each_recording_trains_from_its_group_s_label_columns_and_the_history_says_so_only_when_that_changed() {
+        let mut list = datasets();
+        list[0].group = Some("Manual Verified".into());
+        list[1].group = Some("openwatch".into());
+        let mut checked = check_request(&request(), &list, &sha).unwrap();
+        assert!(
+            label_columns_param(&checked, &list).is_none(),
+            "no columns chosen reads as before"
+        );
+        let groups = crate::group_settings::GroupSettings::default();
+        checked.label_columns = label_columns_of(&checked.recordings, &list, &groups);
+        let columns = |id: &str| checked.label_columns[id].clone();
+        assert_eq!(columns(&list[0].id), vec!["manual_label", "label"]);
+        assert_eq!(columns(&list[1].id), vec!["label"]);
+        assert_eq!(columns(&list[2].id), vec!["label"], "in no group: recorded");
+        let split = plan_split_sessions(
+            &checked.recordings,
+            &checked.mapping,
+            &checked.target,
+            &[],
+            &checked.sessions,
+        )
+        .unwrap();
+        let spec = build_spec(&checked, &split, &BTreeMap::new());
+        assert_eq!(spec["labelColumns"][&list[1].id], serde_json::json!(["label"]));
+        let history = label_columns_param(&checked, &list).unwrap();
+        assert_eq!(history["Manual Verified"], serde_json::json!(["manual_label", "label"]));
+        assert_eq!(history["openwatch"], serde_json::json!(["label"]));
+        assert_eq!(history[""], serde_json::json!(["label"]));
+    }
+
+    #[test]
     fn the_standard_labels_are_not_the_gesture_without_being_asked_and_cannot_be_trained() {
         let mut list = datasets();
         list.push(dataset("n1", &["everyday_noise", "still", "supported"]));
@@ -2636,6 +2783,66 @@ mod tests {
         assert!(refused(|r| r.gestures = vec!["everyday_noise".into()]).contains("standard label"));
         assert!(refused(|r| r.start_from = Some("x".into())).contains("from scratch"));
         assert!(refused(|r| r.excludes = vec!["fist".into()]).contains("left out"));
+    }
+
+    #[test]
+    fn a_v3_request_learns_many_gestures_and_merges_labels_into_one() {
+        let data: Vec<DatasetSummary> = ["s1", "s2", "s3"]
+            .iter()
+            .map(|id| dataset(id, &["pinch"]))
+            .chain(["i1", "i2", "i3"].iter().map(|id| dataset(id, &["fist", "ow_pinch"])))
+            .collect();
+        let mut r = request();
+        r.method = Some(CNN_V3_BACKEND.into());
+        r.negatives = vec![];
+        r.gestures = vec!["fist".into()];
+        r.merge = BTreeMap::from([("pinch".to_string(), vec!["ow_pinch".to_string()])]);
+        let checked = check_request(&r, &data, &sha).unwrap();
+        assert_eq!(checked.backend, CNN_V3_BACKEND);
+        assert_eq!(checked.input, label_inference::cnn_v3_contract());
+        assert_eq!(checked.input.features.len(), 11 * 150);
+        assert_eq!(
+            checked.mapping.entries[&label_id("ow_pinch").unwrap()],
+            ExampleRole::Negative,
+            "a merged label needs no role of its own"
+        );
+        let spec = build_spec(
+            &checked,
+            &model_lab_core::Split {
+                train: vec![],
+                evaluation: vec![],
+            },
+            &BTreeMap::new(),
+        );
+        assert_eq!(spec["backend"], CNN_V3_BACKEND);
+        assert_eq!(spec["merge"], serde_json::json!({"pinch": ["ow_pinch"]}));
+        assert!(TRAINED_BACKENDS.contains(&CNN_V3_BACKEND), "or the start-up purge deletes its models");
+        assert_eq!(trained_contract(CNN_V3_BACKEND), Some(label_inference::cnn_v3_contract()));
+
+        let refused = |edit: fn(&mut TrainRequest)| {
+            let mut bad = r.clone();
+            edit(&mut bad);
+            check_request(&bad, &data, &sha).unwrap_err()
+        };
+        assert!(refused(|r| r.gestures.clear()).contains("two or more"));
+        assert!(refused(|r| {
+            r.merge = BTreeMap::from([("tap".to_string(), vec!["ow_pinch".to_string()])]);
+        })
+        .contains("not one of the gestures"));
+        assert!(refused(|r| {
+            r.merge = BTreeMap::from([("pinch".to_string(), vec!["fist".to_string()])]);
+        })
+        .contains("gesture of its own"));
+        assert!(refused(|r| r.excludes = vec!["ow_pinch".into()]).contains("left out"));
+        assert!(refused(|r| r.method = Some(CNN_V2_BACKEND.into())).contains("only CNN v3 merges"));
+        assert!(refused(|r| r.motion_hz = Some(50)).contains("rate"));
+        // Up to 64 gestures; v2 stays at 6.
+        let mut many = r.clone();
+        many.merge.clear();
+        many.gestures = (0..10).map(|i| format!("g{i}")).collect();
+        assert!(check_request(&many, &data, &sha).is_ok());
+        many.method = Some(CNN_V2_BACKEND.into());
+        assert!(check_request(&many, &data, &sha).unwrap_err().contains("at most 6"));
     }
 
     #[test]

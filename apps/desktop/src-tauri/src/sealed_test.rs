@@ -48,7 +48,8 @@ impl CatchWindow {
             from_ms: match kind {
                 label_inference::ModelKind::Cnn
                 | label_inference::ModelKind::CnnMedian
-                | label_inference::ModelKind::CnnV2 => CNN_CATCH_FROM_MS,
+                | label_inference::ModelKind::CnnV2
+                | label_inference::ModelKind::CnnV3 => CNN_CATCH_FROM_MS,
                 label_inference::ModelKind::PpgOnly | label_inference::ModelKind::PpgImu => {
                     delay - 200.0
                 }

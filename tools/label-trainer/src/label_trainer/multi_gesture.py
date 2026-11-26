@@ -25,7 +25,7 @@ from typing import Any
 
 import numpy as np
 
-from . import cnn_input, cnn_v2, ppg_onset
+from . import cnn_input, cnn_v2, cnn_v3, ppg_onset
 from . import label_train as lt
 
 
@@ -47,10 +47,19 @@ class _Output:
         return np.stack([1.0 - p, p], axis=1)
 
 
+def network(spec: lt.Spec):
+    """The module that trains and saves this spec's network: `cnn_v3` for the v3 CNN, else `cnn_v2`."""
+    return cnn_v3 if spec.cnn_v3 else cnn_v2
+
+
+def fit(spec: lt.Spec, x: np.ndarray, y: np.ndarray):
+    return cnn_v3.fit(x, y, spec.seed, spec.classes) if spec.cnn_v3 else cnn_v2.fit(x, y, spec.seed, classes=spec.classes)
+
+
 def all_timelines(spec: lt.Spec, recording, scores) -> tuple[np.ndarray, np.ndarray] | None:
-    """`label_train.timeline` for every output at once: each decided PPG sample and the network's outputs there, the
-    gestures' scored 0 where the v2 gate is shut. None when the recording has none."""
-    ts, _ = lt.pulse_of(recording)
+    """`label_train.timeline` for every output at once: each decision (`label_train.decision_times`) and the network's
+    outputs there, the gestures' scored 0 where the v2 gate is shut. None when the recording has none."""
+    ts = lt.decision_times(spec, recording)
     x = lt.inputs(spec, recording, ts)
     ok = np.isfinite(x).all(axis=1) & spec.decided(recording.session_id, ts)
     if not ok.any():
@@ -92,7 +101,7 @@ def fold_thresholds(spec: lt.Spec, train: lt.Examples, recordings, say) -> dict[
         kept = train.y[~test]
         if any(int((kept == i).sum()) < lt.MIN_POSITIVE_TRAIN for i in range(len(spec.classes) + 1)):
             continue
-        model = cnn_v2.fit(train.x[~test], kept, spec.seed, classes=spec.classes)
+        model = fit(spec, train.x[~test], kept)
         for group in (g for g in groups if fold_of[g] == k):
             scored = all_timelines(spec, recordings[group], model.predict_proba)
             if scored is not None:
@@ -166,24 +175,28 @@ def run_multi(spec: lt.Spec, out: Path) -> dict[str, Any]:
         train = lt.examples(spec, recordings, spec.train)
         held_out = lt.examples(spec, recordings, spec.evaluation)
         check_enough(spec, train, held_out)
-        spec = replace(spec, gate_min_jerk=lt.gate_level(spec, recordings))
+        spec = replace(spec, gate_min_jerk=None if spec.cnn_v3 else lt.gate_level(spec, recordings))
         if spec.gate_min_jerk is not None:
             say(f"Peak gate: a decision may fire only after an accelerometer jerk of {spec.gate_min_jerk:.0f} m/s^3 in the last "
                 f"{cnn_input.GATE_WINDOW_MS} ms (90% of the training gesture moments have one)")
         train = lt.overlay_copies(spec, recordings, train, say)
+        if spec.cnn_v3:
+            train = lt.rotated_copies(spec, recordings, train, say)
         counts = ", ".join(f"{int((train.y == i).sum())} starts of {g}" for i, g in enumerate(spec.classes, 1))
-        say(f"Training one v2 CNN for {len(spec.classes)} gestures on {lt.cnn_device()}: {train.y.shape[0]} moments ({counts}) "
+        which = "v3" if spec.cnn_v3 else "v2"
+        say(f"Training one {which} CNN for {len(spec.classes)} gestures on {lt.cnn_device()}: {train.y.shape[0]} moments ({counts}) "
             f"from {len(spec.train)} recordings")
-        model = cnn_v2.fit(train.x, train.y, spec.seed, classes=spec.classes)
+        model = fit(spec, train.x, train.y)
         chosen = fold_thresholds(spec, train, recordings, say)
         thresholds = {g: chosen[g][0] for g in spec.classes}
         probability = model.predict_proba(held_out.x)
-        model_bytes = cnn_v2.to_bytes(model)
-        exported = cnn_v2.predict(model_bytes, held_out.x)
+        net = network(spec)
+        model_bytes = net.to_bytes(model)
+        exported = net.predict(model_bytes, held_out.x)
         parity = float(np.max(np.abs(exported - probability))) if probability.size else 0.0
-        if parity > cnn_v2.PARITY_TOLERANCE:
+        if parity > net.PARITY_TOLERANCE:
             raise lt.TrainingRefused(f"the exported model differs from the trained one by {parity:.2e} (the limit is "
-                                     f"{cnn_v2.PARITY_TOLERANCE}), so it is not shipped")
+                                     f"{net.PARITY_TOLERANCE}), so it is not shipped")
         say("Replaying the held-out recordings as the runtime would, for each gesture")
         evaluation = []
         for rid in sorted(spec.evaluation):
@@ -205,7 +218,7 @@ def run_multi(spec: lt.Spec, out: Path) -> dict[str, Any]:
             folder = out / "gestures" / gesture
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "evaluation.json").write_text(json.dumps(metrics, indent=2) + "\n")
-            (folder / "parity.json").write_text(json.dumps({"maxAbsDifference": parity, "tolerance": cnn_v2.PARITY_TOLERANCE,
+            (folder / "parity.json").write_text(json.dumps({"maxAbsDifference": parity, "tolerance": net.PARITY_TOLERANCE,
                                                            "windows": int(held_out.y.shape[0])}, indent=2) + "\n")
             sha = lt.write_bundle(one, folder, model_bytes, metrics, train.x)
             inspection = {

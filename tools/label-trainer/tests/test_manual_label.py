@@ -50,3 +50,40 @@ def test_a_folder_of_either_format_trains_on_the_manual_labels(tmp_path: Path) -
     single = tmp_path / "old.csv"
     single.write_text(",".join(HEADER_COLUMNS) + "\n100,1,10,20,30,,,,,,,,,,,0,pinch\n")
     assert load_recording(single).raw_labels.tolist() == ["pinch"]
+
+
+def test_a_group_s_label_columns_choose_what_each_row_trains_on(tmp_path: Path) -> None:
+    from label_trainer.csv_io import label_from
+
+    # Recorded only: hand labels are ignored, including "no label".
+    assert [label_from("pinch", m, ("label",)) for m in ("", "fist", NO_LABEL)] == ["pinch", "pinch", "pinch"]
+    # Hand label only: a row with none has no label.
+    assert [label_from("pinch", m, ("manual_label",)) for m in ("", "fist", NO_LABEL)] == ["", "fist", ""]
+    # Hand label, then recorded: the rule every run used before.
+    assert [label_from("pinch", m) for m in ("", "fist", NO_LABEL)] == [effective_label("pinch", m) for m in ("", "fist", NO_LABEL)]
+    path = tmp_path / "labelled.csv"
+    path.write_text("\n".join([
+        ",".join(HEADER_COLUMNS_V2),
+        "100,1,10,20,30,,,,,,,,,,,0,pinch,fist",
+        "120,2,,,,0.1,0.2,0.3,0.4,0.5,0.6,1,0,0,0,,pinch,-",
+        "140,3,11,21,31,,,,,,,,,,,0,,pinch",
+    ]) + "\n")
+    assert load_recording(path, ("label",)).raw_labels.tolist() == ["pinch", "pinch", ""]
+    assert load_recording(path, ("manual_label",)).raw_labels.tolist() == ["fist", "", "pinch"]
+
+
+def test_a_spec_gives_each_recording_its_label_columns_and_refuses_unknown_ones(tmp_path: Path) -> None:
+    import pytest
+
+    from label_trainer import label_train as lt
+
+    from .pulse_data import spec_for
+
+    spec = spec_for(tmp_path, train=1, evaluation=1, seconds=12.0)
+    first = sorted(spec["recordings"])[0]
+    parsed = lt.parse_spec({**spec, "labelColumns": {first: ["label"]}})
+    assert parsed.label_columns == {first: ("label",)}
+    assert lt.parse_spec(spec).label_columns == {}
+    for bad in ({first: []}, {first: ["label_camera"]}, {first: ["label", "label"]}, {"nobody": ["label"]}, ["label"]):
+        with pytest.raises(lt.TrainingRefused, match="labelColumns"):
+            lt.parse_spec({**spec, "labelColumns": bad})
