@@ -20,8 +20,8 @@
 //! **Our own pointer.** Following the head, the app can draw a pointer of its own instead of moving the mouse's: a dot
 //! at the spot the head faces, measured from where it faced when Center was captured on the Headphones page (or, with
 //! no Center, where it faced as pointer mode came on), the head range taking the head from one edge of the screen to
-//! the other. The mouse's pointer stays where it is until a click, which takes it to the dot and clicks there; a drag
-//! takes it along while the button is down.
+//! the other. It is its own input: a pinch in taps the app under the dot, once, and the mouse's pointer stays where it
+//! is. A pinch out or a hold does nothing with it.
 //!
 //! **Clicks.** A model detects a pinch about 0.4 s after it starts, and the pinch itself nudges the wrist. So when a
 //! press starts, the pointer is frozen and put back where it was a moment before, and the click lands where the user
@@ -290,6 +290,8 @@ pub struct PointerTracker {
     smoothing: Smoothing,
     /// As a trackpad, whether the hand is touching (palm down) now.
     touching: bool,
+    /// Our own pointer: whether the press label was an edge at the last update, so one detection taps once.
+    press_was: bool,
     events: Vec<PointerEvent>,
     /// Our own pointer: where the head faced when pointer mode came on, used when there is no Center.
     first_facing: Option<Pointing>,
@@ -310,6 +312,7 @@ impl PointerTracker {
             history: VecDeque::new(),
             smoothing: Smoothing::default(),
             touching: false,
+            press_was: false,
             events: Vec::new(),
             first_facing: None,
             point: None,
@@ -347,6 +350,7 @@ impl PointerTracker {
         self.last = None;
         self.smoothing = Smoothing::default();
         self.touching = false;
+        self.press_was = false;
         self.history.clear();
         if self.point.take().is_some() {
             self.events.push(PointerEvent::PointEnd);
@@ -526,39 +530,16 @@ impl PointerTracker {
         }
     }
 
-    /// Our own pointer is touched like a screen: the press label puts the finger down at once (where the pointer was a
-    /// moment before), turning the head while it is down drags, and the release label lifts it. A finger left down with
-    /// neither the hold nor the release lifts by itself, 2 s after it came down or 1.5 s after the hold was last seen.
+    /// Our own pointer taps like a finger on a screen: the press label taps once, where the pointer was a moment before.
+    /// Nothing else (the hold, the release) does anything. A detection stays an edge until the models next report, so
+    /// a tap is made as the press label becomes an edge, never again while it stays one.
     fn touches(&mut self, now_ns: Option<u64>, inputs: PointerInputs<'_>) {
-        let released = inputs.edge(&self.config.release_label);
-        let hold = inputs.held(&self.config.hold_label);
-        if released {
-            if self.pressed {
-                self.events.push(PointerEvent::Release);
-                self.pressed = false;
-            }
-            self.hold_seen_ns = None;
-            return;
+        let pressing = inputs.edge(&self.config.press_label);
+        if pressing && !self.press_was {
+            self.rewind(now_ns);
+            self.events.push(PointerEvent::Click);
         }
-        if !self.pressed {
-            if inputs.edge(&self.config.press_label) {
-                self.rewind(now_ns);
-                self.events.push(PointerEvent::Press);
-                self.pressed = true;
-                // The hold is given the time a press has to show it before the finger lifts by itself.
-                self.hold_seen_ns = now_ns.map(|now| now + (PENDING_NS - HOLD_LOST_NS));
-            }
-            return;
-        }
-        if hold {
-            self.hold_seen_ns = now_ns;
-        } else if let (Some(now), Some(seen)) = (now_ns, self.hold_seen_ns)
-            && now.saturating_sub(seen) > HOLD_LOST_NS
-        {
-            self.events.push(PointerEvent::Release);
-            self.pressed = false;
-            self.hold_seen_ns = None;
-        }
+        self.press_was = pressing;
     }
 
     /// The head range, when the head moves the pointer and has one: moves are then fractions of the screen.
@@ -1138,7 +1119,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pinch_touches_our_own_pointer_down_where_it_was_drags_and_lifts() {
+    fn a_pinch_in_taps_our_own_pointer_once_where_it_was_and_nothing_else_clicks() {
         let mut tracker = own(config());
         let center = Some(HeadAim {
             yaw_deg: 0.0,
@@ -1180,45 +1161,39 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        let down = step(&mut tracker, 1500, -10.0, &["pinch_in"], &[]);
-        // The finger comes down at once, where the pointer was a moment before (put back to the left).
-        let Some(PointerEvent::Point { x: back, .. }) = down.first() else {
-            panic!("{down:?}")
+        let tap = step(&mut tracker, 1500, -10.0, &["pinch_in"], &[]);
+        // The tap lands where the pointer was a moment before (put back to the left).
+        let Some(PointerEvent::Point { x: back, .. }) = tap.first() else {
+            panic!("{tap:?}")
         };
         assert!(*back < before, "{back} {before}");
-        assert!(down.contains(&PointerEvent::Press), "{down:?}");
-        // Turning the head while it is held drags; the release lifts it.
-        let mut dragged = Vec::new();
+        assert_eq!(
+            tap.iter().filter(|e| **e == PointerEvent::Click).count(),
+            1,
+            "{tap:?}"
+        );
+        // The same detection seen again until the models next report, a hold and a pinch out: no more clicks.
+        let mut rest = Vec::new();
+        for n in 1..=20u64 {
+            rest.extend(step(&mut tracker, 1500 + n * 10, -10.0, &["pinch_in"], &[]));
+        }
         for n in 1..=50u64 {
-            dragged.extend(step(
+            rest.extend(step(
                 &mut tracker,
-                1500 + n * 10,
-                -10.0 - n as f64 * 0.2,
+                1700 + n * 10,
+                -10.0,
                 &[],
                 &["pinch_hold"],
             ));
         }
+        rest.extend(step(&mut tracker, 2300, -10.0, &["pinch_out"], &[]));
         assert!(
-            dragged
-                .iter()
-                .any(|e| matches!(e, PointerEvent::Point { .. }))
+            rest.iter().all(|e| matches!(e, PointerEvent::Point { .. })),
+            "{rest:?}"
         );
-        assert!(!dragged.contains(&PointerEvent::Release), "{dragged:?}");
-        let up = step(&mut tracker, 2100, -20.0, &["pinch_out"], &[]);
-        assert_eq!(up.first(), Some(&PointerEvent::Release));
-        // A finger left down with no hold and no release lifts by itself after 2 s.
-        step(&mut tracker, 3000, -20.0, &["pinch_in"], &[]);
-        let mut later = Vec::new();
-        for n in 1..=250u64 {
-            later.extend(step(&mut tracker, 3000 + n * 10, -20.0, &[], &[]));
-        }
-        assert_eq!(
-            later
-                .iter()
-                .filter(|e| **e == PointerEvent::Release)
-                .count(),
-            1
-        );
+        // The next pinch in taps again.
+        let again = step(&mut tracker, 2400, -10.0, &["pinch_in"], &[]);
+        assert!(again.contains(&PointerEvent::Click), "{again:?}");
     }
 
     /// Runs `steps` updates 10 ms apart from `start`, each pointing a little further right, with these labels.

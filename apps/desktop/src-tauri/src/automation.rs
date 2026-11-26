@@ -23,7 +23,7 @@ use interaction_engine::quaternion_angular_distance;
 use serde::Serialize;
 use spatial_protocol::WatchOrientationSample;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::actuators::Actuators;
 use crate::overlay::{OverlayControl, OverlayRuntime, VolumeRuntime};
@@ -361,6 +361,40 @@ pub fn default_recipes() -> Vec<Recipe> {
 struct Orientation {
     quaternion: [f64; 4],
     timestamp_ns: u64,
+}
+
+/// The model labels a stage listens to.
+fn stage_model_labels(stage: &Stage) -> Vec<&String> {
+    match stage {
+        Stage::Model { label, .. } => vec![label],
+        Stage::ModelPair {
+            start_label,
+            end_label,
+        } => vec![start_label, end_label],
+        Stage::Pointer {
+            press_label,
+            hold_label,
+            release_label,
+            ..
+        } => vec![press_label, hold_label, release_label],
+        _ => Vec::new(),
+    }
+}
+
+/// The labels a switched-on pointer clicks with: its press, hold and release.
+fn pointer_labels(runner: &RecipeRunner) -> Option<[&String; 3]> {
+    if runner.phase() != RunnerPhase::Driving {
+        return None;
+    }
+    match runner.recipe().stages.last() {
+        Some(Stage::Pointer {
+            press_label,
+            hold_label,
+            release_label,
+            ..
+        }) => Some([press_label, hold_label, release_label]),
+        _ => None,
+    }
 }
 
 pub struct Engine {
@@ -735,37 +769,12 @@ impl Engine {
 
     /// Every model label a recipe uses, for a stand-in to say they are all loaded.
     pub fn model_labels_used(&self) -> BTreeSet<String> {
-        let mut labels = BTreeSet::new();
-        for recipe in &self.recipes {
-            for stage in &recipe.stages {
-                match stage {
-                    Stage::Model { label, .. } => {
-                        labels.insert(label.clone());
-                    }
-                    Stage::ModelPair {
-                        start_label,
-                        end_label,
-                    } => {
-                        labels.insert(start_label.clone());
-                        labels.insert(end_label.clone());
-                    }
-                    Stage::Pointer {
-                        press_label,
-                        hold_label,
-                        release_label,
-                        ..
-                    } => {
-                        labels.extend([
-                            press_label.clone(),
-                            hold_label.clone(),
-                            release_label.clone(),
-                        ]);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        labels
+        self.recipes
+            .iter()
+            .flat_map(|recipe| &recipe.stages)
+            .flat_map(stage_model_labels)
+            .cloned()
+            .collect()
     }
 
     /// The head range and directions of the first switched-on pointer that follows the head, for a stand-in to turn
@@ -1061,8 +1070,26 @@ impl Engine {
         );
         let mut effects = Effects::default();
         let mut driving = false;
+        // While pointer mode is on its pinches are clicks: no other recipe may act on them.
+        let clicking: BTreeSet<String> = self
+            .runners
+            .iter()
+            .filter_map(pointer_labels)
+            .flatten()
+            .cloned()
+            .collect();
         for (index, (recipe, runner)) in self.recipes.iter().zip(&mut self.runners).enumerate() {
-            if self.blocked.contains(&recipe.id) || !recipe.runs_in(self.front_app.as_deref()) {
+            let held_off = !clicking.is_empty()
+                && pointer_labels(runner).is_none()
+                && recipe
+                    .stages
+                    .iter()
+                    .flat_map(stage_model_labels)
+                    .any(|label| clicking.contains(label));
+            if held_off
+                || self.blocked.contains(&recipe.id)
+                || !recipe.runs_in(self.front_app.as_deref())
+            {
                 runner.reset();
             } else if let Some(output) = runner.update(&signals) {
                 effects.deltas.push((recipe.action, output.delta_fraction));
@@ -1489,6 +1516,15 @@ impl AutomationRuntime {
         dropped: &[String],
         now_ns: u64,
     ) {
+        if !risen.is_empty() || !dropped.is_empty() {
+            info!(
+                ?risen,
+                ?dropped,
+                ?held,
+                ignored = self.is_simulating(),
+                "model detections reach the recipes"
+            );
+        }
         if self.is_simulating() {
             return;
         }
@@ -1764,6 +1800,7 @@ fn apply_effects(app: &AppHandle, effects: &Effects, max_points_per_second: f64)
             "recipe",
             format!("{} {:?}", activity.recipe, activity.moment),
         );
+        info!(recipe = %activity.recipe, moment = ?activity.moment, "recipe activity");
         let _ = app.emit(RECIPE_ACTIVITY_EVENT, activity);
     }
     for keys in &effects.shortcuts {
@@ -1776,6 +1813,9 @@ fn apply_effects(app: &AppHandle, effects: &Effects, max_points_per_second: f64)
             PointerEvent::Move { .. } | PointerEvent::MoveScreen { .. }
         ) {
             crate::miss_recorder::note(app, "pointer", format!("{event:?}"));
+            if !matches!(event, PointerEvent::Point { .. }) {
+                info!(?event, "pointer");
+            }
         }
     }
     // Before the endings below, so pointer mode's last moves and clicks come before its reset.
@@ -2859,6 +2899,94 @@ mod tests {
             engine.head_pointer_setup(),
             Some((automation::DEFAULT_HEAD_RANGE, true, false))
         );
+    }
+
+    #[test]
+    fn in_pointer_mode_a_pinch_is_a_tap_and_the_corner_recipes_that_pinch_stay_out_of_it() {
+        // As a user has them: pinch to grab the volume knob while looking top right, and a snap for the pointer.
+        let recipes: Vec<Recipe> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "knob", "name": "Pinch volume knob", "enabled": true,
+                "stages": [
+                    { "kind": "headAt", "location": "topRight" },
+                    { "kind": "modelPair", "startLabel": "pinch_in", "endLabel": "pinch_out" },
+                    { "kind": "drive", "axis": "roll", "deadZoneDegrees": 1.0, "invert": false }
+                ],
+                "device": { "kind": "rotationKnob", "fractionPerDegree": 0.006 },
+                "action": "volume"
+            },
+            {
+                "id": "pointer", "name": "Snap for the pointer", "enabled": true,
+                "stages": [
+                    { "kind": "model", "label": "snap_fingers", "hold": "oneShot" },
+                    {
+                        "kind": "pointer", "pixelsPerDegree": 25.0, "pressLabel": "pinch_in",
+                        "holdLabel": "pinch_hold", "releaseLabel": "pinch_out", "lookbackMs": 400,
+                        "mode": "mouse", "source": "head", "ownPointer": true,
+                        "headRange": { "acrossDegrees": 23.0, "upDegrees": 19.0 }
+                    }
+                ],
+                "device": { "kind": "rotationKnob", "fractionPerDegree": 0.003 },
+                "action": "pointer"
+            }
+        ]))
+        .unwrap();
+        let mut engine = Engine::new(recipes, Tuning::default());
+        let loaded = set(&["snap_fingers", "pinch_in", "pinch_hold", "pinch_out"]);
+        let mut pointer = Vec::new();
+        let mut started = Vec::new();
+        let mut ms = 0u64;
+        let mut run_to = |engine: &mut Engine, until: u64, pointer: &mut Vec<PointerEvent>| {
+            while ms < until {
+                engine.observe_orientation(heading(0.0), 5_000_000 * MS + ms * MS, None);
+                let aim = HeadAim {
+                    yaw_deg: 0.0,
+                    pitch_deg: 0.0,
+                    timestamp_ns: 9_000_000 * MS + ms * MS,
+                };
+                pointer.extend(engine.set_head_aim(Some(aim)).pointer);
+                ms += 10;
+            }
+        };
+        // Looking top right, where the knob listens for the same pinch.
+        engine.set_head(Some("topRight".into()));
+        run_to(&mut engine, 500, &mut pointer);
+        let mut models = |engine: &mut Engine, held: &[&str], risen: &[&str], at: u64| {
+            let risen: Vec<String> = risen.iter().map(ToString::to_string).collect();
+            let effects = engine.set_models(loaded.clone(), set(held), &risen, &[], at * MS);
+            started.extend(
+                effects
+                    .activity
+                    .into_iter()
+                    .filter(|a| a.moment == RecipeMoment::Started)
+                    .map(|a| a.recipe),
+            );
+            effects.pointer
+        };
+        pointer.extend(models(
+            &mut engine,
+            &["snap_fingers"],
+            &["snap_fingers"],
+            500,
+        ));
+        pointer.extend(models(&mut engine, &[], &[], 600));
+        run_to(&mut engine, 2500, &mut pointer);
+        pointer.extend(models(&mut engine, &["pinch_in"], &["pinch_in"], 2500));
+        pointer.extend(models(&mut engine, &[], &[], 2650));
+        run_to(&mut engine, 2800, &mut pointer);
+        pointer.extend(models(&mut engine, &["pinch_out"], &["pinch_out"], 2800));
+        pointer.extend(models(&mut engine, &[], &[], 2950));
+        let clicks: Vec<&PointerEvent> = pointer
+            .iter()
+            .filter(|event| !matches!(event, PointerEvent::Point { .. }))
+            .collect();
+        assert_eq!(
+            clicks,
+            vec![&PointerEvent::Click],
+            "{pointer:?}"
+        );
+        // Only the pointer came on: the knob never grabbed the pinch.
+        assert_eq!(started, vec!["pointer".to_string()]);
     }
 
     #[test]

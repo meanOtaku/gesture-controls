@@ -194,6 +194,20 @@ impl Core {
                 lifted
             }
             PointerEvent::Click => {
+                if let (Some((x, y)), false, false) =
+                    (self.own_point, self.pointer_down, self.touching)
+                {
+                    // Our own pointer taps the app under it: down and up where it is, the mouse left where it was.
+                    match self.pointer.touch_main_screen(x, y, TouchPhase::Down) {
+                        Ok(()) => {
+                            self.touching = true;
+                            info!(x, y, "the app's own pointer tapped");
+                            return self.lift();
+                        }
+                        Err(ControlError::Unsupported(_)) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
                 self.go_to_own_point()?;
                 if self.pointer_down {
                     // A click while the button is down would only let it go: do that, once.
@@ -217,6 +231,11 @@ impl Core {
                         Err(ControlError::Unsupported(_)) => {}
                         Err(error) => return Err(error),
                     }
+                }
+                if self.own_point.is_none() {
+                    info!(
+                        "a press with no own pointer shown: the mouse button goes down where the mouse is"
+                    );
                 }
                 self.go_to_own_point()?;
                 self.pointer_down = true;
@@ -685,6 +704,8 @@ mod tests {
         core.pointer(point(0.2, 0.3)).unwrap();
         core.pointer(point(0.25, 0.3)).unwrap();
         assert!(log.lock().unwrap().pointer.is_empty());
+        // A click is a tap where it is.
+        core.pointer(PointerEvent::Click).unwrap();
         core.pointer(PointerEvent::Press).unwrap();
         core.pointer(point(0.5, 0.5)).unwrap();
         core.pointer(PointerEvent::Release).unwrap();
@@ -695,6 +716,8 @@ mod tests {
         assert_eq!(
             log.lock().unwrap().pointer,
             vec![
+                "touch Down 0.25 0.3",
+                "touch Up 0.25 0.3",
                 "touch Down 0.25 0.3",
                 "touch Move 0.5 0.5",
                 "touch Up 0.5 0.5",
