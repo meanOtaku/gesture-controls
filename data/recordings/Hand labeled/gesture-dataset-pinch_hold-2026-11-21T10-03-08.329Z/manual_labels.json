@@ -1,0 +1,182 @@
+[
+  {
+    "startMs": 851.409912,
+    "endMs": 1091.827392,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 1091.827393,
+    "endMs": 1472.625733,
+    "label": "pinch_hold"
+  },
+  {
+    "startMs": 1482.635498,
+    "endMs": 1682.983399,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 2696.7758,
+    "endMs": 2904.846192,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 2914.855957,
+    "endMs": 3325.439452,
+    "label": "pinch_hold"
+  },
+  {
+    "startMs": 3325.439453,
+    "endMs": 3555.816651,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 4186.737061,
+    "endMs": 4458.775799,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 4458.7758,
+    "endMs": 5068.054199,
+    "label": "pinch_hold"
+  },
+  {
+    "startMs": 5078.063965,
+    "endMs": 5308.441162,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 6139.648438,
+    "endMs": 6370.775799,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 6370.7758,
+    "endMs": 7061.004639,
+    "label": "pinch_hold"
+  },
+  {
+    "startMs": 7061.00464,
+    "endMs": 7301.361084,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 8313.079834,
+    "endMs": 8555.897169,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 8563.446045,
+    "endMs": 9294.494629,
+    "label": "pinch_hold"
+  },
+  {
+    "startMs": 9304.504395,
+    "endMs": 9535.064698,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 10196.014405,
+    "endMs": 10436.309814,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 10436.309815,
+    "endMs": 11297.668457,
+    "label": "pinch_hold"
+  },
+  {
+    "startMs": 11307.678223,
+    "endMs": 11518.035889,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 12609.897169,
+    "endMs": 12820.220947,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 12820.220948,
+    "endMs": 13431.030274,
+    "label": "pinch_hold"
+  },
+  {
+    "startMs": 13431.030275,
+    "endMs": 13711.334229,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 14442.626953,
+    "endMs": 14673.00415,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 14673.004151,
+    "endMs": 14973.449707,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 16204.833985,
+    "endMs": 16539.897168,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 16539.897169,
+    "endMs": 16879.897169,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 17827.056885,
+    "endMs": 18141.897168,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 18141.897169,
+    "endMs": 18548.034668,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 19399.597168,
+    "endMs": 19730.133056,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 19730.133057,
+    "endMs": 20110.809326,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 21156.897169,
+    "endMs": 21503.051757,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 21503.051758,
+    "endMs": 21843.536377,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 22494.897169,
+    "endMs": 22765.045165,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 22765.045166,
+    "endMs": 23085.571289,
+    "label": "pinch_out"
+  },
+  {
+    "startMs": 23946.868897,
+    "endMs": 24297.363281,
+    "label": "pinch_in"
+  },
+  {
+    "startMs": 24297.363282,
+    "endMs": 24697.906494,
+    "label": "pinch_hold"
+  },
+  {
+    "startMs": 24697.906495,
+    "endMs": 25020.897169,
+    "label": "pinch_out"
+  }
+]

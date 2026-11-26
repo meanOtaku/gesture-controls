@@ -1,0 +1,15 @@
+{
+  "formatVersion": 1,
+  "ppgRows": 1123,
+  "imuRows": 4493,
+  "labels": [
+    "pinch_hold",
+    "pinch_in",
+    "pinch_out"
+  ],
+  "context": {
+    "capture": "miss recorder",
+    "miss": "did not fire"
+  },
+  "exportedAtMs": 1795654052983
+}
