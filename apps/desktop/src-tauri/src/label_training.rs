@@ -1079,8 +1079,55 @@ fn session_plan(recordings: &[(String, Vec<i64>)]) -> (Vec<Vec<String>>, BTreeMa
     (sets, decide_from)
 }
 
-/// The watch timestamps of a recording's motion rows (every row, for a single-file recording).
+/// Reads every recording's identity and timestamps once, in the background, so the first training plan after the app
+/// starts is as quick as the next ones (`dataset_sha` and `session_stamps` remember them while the files are unchanged).
+pub(crate) fn warm_caches(app: &AppHandle) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("warm-training-caches".into())
+        .spawn(move || {
+            let Ok(dir) = datasets_dir(&app) else { return };
+            for dataset in load_index(&app).datasets {
+                let path = dataset_csv_path(&dir, &dataset.id);
+                let _ = dataset_sha(&path);
+                let _ = session_stamps(&path);
+            }
+        });
+    if let Err(error) = spawned {
+        warn!(%error, "could not start reading the recordings ahead of training");
+    }
+}
+
+/// What a file was when something was worked out from it: its size and when it was last changed. A cached answer is
+/// used only while the file is still the same.
+fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+type StampCache = Mutex<BTreeMap<PathBuf, ((u64, std::time::SystemTime), std::sync::Arc<Vec<i64>>)>>;
+static SESSION_STAMPS: std::sync::LazyLock<StampCache> = std::sync::LazyLock::new(Default::default);
+
+/// [`read_session_stamps`], remembered while the file is unchanged: planning a run reads every chosen recording's
+/// stamps, and with a hundred recordings that took seconds each time a choice changed.
 fn session_stamps(path: &Path) -> Result<Vec<i64>, String> {
+    let file = if path.is_dir() { path.join(dataset_files::IMU_FILE) } else { path.to_path_buf() };
+    let stamp = file_stamp(&file);
+    if let (Some(stamp), Ok(cache)) = (stamp, SESSION_STAMPS.lock())
+        && let Some((was, stamps)) = cache.get(&file)
+        && *was == stamp
+    {
+        return Ok(stamps.as_ref().clone());
+    }
+    let stamps = read_session_stamps(path)?;
+    if let (Some(stamp), Ok(mut cache)) = (stamp, SESSION_STAMPS.lock()) {
+        cache.insert(file, (stamp, std::sync::Arc::new(stamps.clone())));
+    }
+    Ok(stamps)
+}
+
+/// The watch timestamps of a recording's motion rows (every row, for a single-file recording).
+fn read_session_stamps(path: &Path) -> Result<Vec<i64>, String> {
     let file = if path.is_dir() {
         path.join(dataset_files::IMU_FILE)
     } else {
@@ -1099,18 +1146,30 @@ fn session_stamps(path: &Path) -> Result<Vec<i64>, String> {
 /// other's. Two copies of a session labelled differently are different files, so the duplicate check passes them; two
 /// sessions never share exact timestamps, even when the watch clock restarted between them.
 fn same_session_pairs(recordings: &[(String, Vec<i64>)]) -> Vec<(usize, usize)> {
-    let sets: Vec<std::collections::HashSet<i64>> = recordings
+    // Two recordings whose times do not overlap share no timestamp, so only overlapping ones are compared stamp by stamp
+    // (each one's set made once, when first needed): with a hundred recordings, most pairs never overlap.
+    let spans: Vec<Option<(i64, i64)>> = recordings
         .iter()
-        .map(|(_, stamps)| stamps.iter().copied().collect())
+        .map(|(_, stamps)| Some((*stamps.iter().min()?, *stamps.iter().max()?)))
         .collect();
+    let overlap = |i: usize, j: usize| match (spans[i], spans[j]) {
+        (Some((a0, a1)), Some((b0, b1))) => a0 <= b1 && b0 <= a1,
+        _ => false,
+    };
+    let mut made: Vec<Option<std::collections::HashSet<i64>>> = vec![None; recordings.len()];
     let mut pairs = Vec::new();
-    for i in 0..sets.len() {
-        for j in i + 1..sets.len() {
-            let (small, big) = if sets[i].len() <= sets[j].len() {
-                (&sets[i], &sets[j])
-            } else {
-                (&sets[j], &sets[i])
-            };
+    for i in 0..recordings.len() {
+        for j in i + 1..recordings.len() {
+            if !overlap(i, j) {
+                continue;
+            }
+            for k in [i, j] {
+                if made[k].is_none() {
+                    made[k] = Some(recordings[k].1.iter().copied().collect());
+                }
+            }
+            let (a, b) = (made[i].as_ref().expect("made"), made[j].as_ref().expect("made"));
+            let (small, big) = if a.len() <= b.len() { (a, b) } else { (b, a) };
             if !small.is_empty()
                 && small.iter().filter(|t| big.contains(t)).count() * 2 >= small.len()
             {

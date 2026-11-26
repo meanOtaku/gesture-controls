@@ -6,7 +6,7 @@ import { LineChart, type ChartSeries } from "../../../components/charts/LineChar
 import { OperationFeedback } from "../../../components/app/OperationFeedback";
 import { Button } from "../../../components/ui/button";
 import { exportFile } from "../../../shared/tauri/exportCsv";
-import { area, calibration, confusionAt, counts, curvesCsv, histogram, perRecording, prCurve, recordingsCsv, rocAuc, rocCurve, scoresCsv, thresholdSweep } from "../evaluation";
+import { area, calibration, confusionAt, counts, curvesCsv, histogram, perRecordingAt, prCurve, recordingGroups, recordingsCsv, rocAuc, rocCurve, scoresCsv, thinned, thresholdSweep } from "../evaluation";
 import { percent, type Inspection } from "../inspection";
 import { modelName, type LabelModel } from "../labelModels";
 import { CutOffControl, cutOffPercent } from "./CutOffControl";
@@ -54,24 +54,30 @@ export function InspectEvaluation({ inspection, other, otherName, model, output,
   const sweep = useMemo(() => thresholdSweep(probabilities, labels), [probabilities, labels]);
   const bins = useMemo(() => histogram(probabilities, labels, 20), [probabilities, labels]);
   const reliability = useMemo(() => calibration(probabilities, labels, 10), [probabilities, labels]);
-  const recordingRows = useMemo(() => perRecording(scored, threshold), [scored, threshold]);
+  // Split by recording once; moving the cut-off then only counts again.
+  const groups = useMemo(() => recordingGroups(scored), [scored]);
+  const recordingRows = useMemo(() => perRecordingAt(groups, threshold), [groups, threshold]);
   const at = confusionAt(probabilities, labels, threshold);
-  const { positives, negatives } = counts(labels);
-  const auc = rocAuc(probabilities, labels);
+  const { positives, negatives } = useMemo(() => counts(labels), [labels]);
+  const auc = useMemo(() => rocAuc(probabilities, labels), [probabilities, labels]);
+  // The curves as drawn: thinned to what a chart can show (the figures and exports use every point).
+  const rocShown = useMemo(() => thinned(roc), [roc]);
+  const prShown = useMemo(() => thinned(pr.points), [pr]);
 
   const otherEval = other?.evaluation;
   const otherRoc = useMemo(() => (otherEval ? rocCurve(otherEval.probabilities, otherEval.labels) : null), [otherEval]);
+  const otherRocArea = useMemo(() => (otherRoc ? area(otherRoc) : 0), [otherRoc]);
   const otherPr = useMemo(() => (otherEval ? prCurve(otherEval.probabilities, otherEval.labels) : null), [otherEval]);
   const otherAt = otherEval ? confusionAt(otherEval.probabilities, otherEval.labels, otherEval.threshold) : null;
 
   const rocSeries: ChartSeries[] = [
     { name: "Chance", color: GREY, dashed: true, points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] },
-    { name: `This model (AUC ${fixed(auc, 2)})`, color: MODEL, points: roc },
-    ...(otherRoc && otherEval ? [{ name: `${otherName ?? "Other"} (AUC ${fixed(area(otherRoc), 2)})`, color: COMPARE, points: otherRoc }] : []),
+    { name: `This model (AUC ${fixed(auc, 2)})`, color: MODEL, points: rocShown },
+    ...(otherRoc && otherEval ? [{ name: `${otherName ?? "Other"} (AUC ${fixed(otherRocArea, 2)})`, color: COMPARE, points: thinned(otherRoc) }] : []),
   ];
   const prSeries: ChartSeries[] = [
-    { name: `This model (average precision ${fixed(pr.averagePrecision, 2)})`, color: MODEL, points: pr.points },
-    ...(otherPr ? [{ name: `${otherName ?? "Other"} (average precision ${fixed(otherPr.averagePrecision, 2)})`, color: COMPARE, points: otherPr.points }] : []),
+    { name: `This model (average precision ${fixed(pr.averagePrecision, 2)})`, color: MODEL, points: prShown },
+    ...(otherPr ? [{ name: `${otherName ?? "Other"} (average precision ${fixed(otherPr.averagePrecision, 2)})`, color: COMPARE, points: thinned(otherPr.points) }] : []),
   ];
 
   const save = async (content: string, name: string, kind: "csv" | "json", title: string) => {
@@ -135,7 +141,7 @@ export function InspectEvaluation({ inspection, other, otherName, model, output,
           <tbody>
             {[
               { name: "This model", auc, ap: pr.averagePrecision, c: confusionAt(probabilities, labels, modelThreshold) },
-              { name: otherName ?? "The other model", auc: area(otherRoc ?? []), ap: otherPr?.averagePrecision ?? 0, c: otherAt },
+              { name: otherName ?? "The other model", auc: otherRocArea, ap: otherPr?.averagePrecision ?? 0, c: otherAt },
             ].map((row) => (
               <tr key={row.name}><th scope="row" className="pr-2 text-left">{row.name}</th><td className="px-2"><AnimatedText>{fixed(row.auc, 3)}</AnimatedText></td><td className="px-2"><AnimatedText>{fixed(row.ap, 3)}</AnimatedText></td><td className="px-2"><AnimatedText>{percent(row.c.recall)}</AnimatedText></td><td className="px-2"><AnimatedText>{percent(row.c.precision)}</AnimatedText></td><td className="px-2"><AnimatedText>{percent(row.c.falseAlarmRate)}</AnimatedText></td></tr>
             ))}

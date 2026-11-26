@@ -1215,11 +1215,8 @@ impl LabelRuntimeHost {
             .versions
             .values()
             .map(|v| {
-                let manifest: Option<serde_json::Value> = model_lab_dir
-                    .and_then(|dir| {
-                        std::fs::read(dir.join(&v.artifact_dir).join("manifest.json")).ok()
-                    })
-                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                let manifest = model_lab_dir
+                    .and_then(|dir| cached_manifest(&dir.join(&v.artifact_dir).join("manifest.json")));
                 LabelModelView {
                     id: v.id.to_string(),
                     label: v.label.to_string(),
@@ -1235,7 +1232,7 @@ impl LabelRuntimeHost {
                     activation: v.thresholds.activation,
                     release: v.thresholds.release,
                     threshold_changes: v.threshold_changes.clone(),
-                    evaluation: ModelEvaluationView::for_version(v, manifest.as_ref()),
+                    evaluation: ModelEvaluationView::for_version(v, manifest.as_deref()),
                     outputs: v
                         .outputs
                         .iter()
@@ -1877,6 +1874,30 @@ pub(crate) fn training_history_of(
 
 /// What the Inspect view needs about one model: where it came from, its manifest, and, for a model trained here, the
 /// inspection the trainer wrote (the weights, the importance of each input, real windows, the scores on held-out windows).
+type ManifestCache = Mutex<
+    BTreeMap<std::path::PathBuf, ((u64, std::time::SystemTime), std::sync::Arc<serde_json::Value>)>,
+>;
+static MANIFESTS: std::sync::LazyLock<ManifestCache> = std::sync::LazyLock::new(Default::default);
+
+/// A model's manifest, read once and remembered while the file is unchanged (its size and change time): the model list
+/// is asked for every second while Model Lab is open, and read every model's manifest each time.
+fn cached_manifest(path: &std::path::Path) -> Option<std::sync::Arc<serde_json::Value>> {
+    let meta = std::fs::metadata(path).ok()?;
+    let stamp = (meta.len(), meta.modified().ok()?);
+    if let Ok(cache) = MANIFESTS.lock()
+        && let Some((was, manifest)) = cache.get(path)
+        && *was == stamp
+    {
+        return Some(manifest.clone());
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let manifest = std::sync::Arc::new(manifest);
+    if let Ok(mut cache) = MANIFESTS.lock() {
+        cache.insert(path.to_path_buf(), (stamp, manifest.clone()));
+    }
+    Some(manifest)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInspectionView {

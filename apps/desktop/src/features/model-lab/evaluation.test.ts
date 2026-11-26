@@ -92,3 +92,33 @@ describe("exports", () => {
     expect(toCsv(["a"], [['say "hi"']])).toBe('a\n"say ""hi"""\n');
   });
 });
+
+describe("evaluation at the size of a real test set", () => {
+  // 92,000 moments over 36 recordings, as a many-gesture model's test set holds.
+  const n = 92_000;
+  let seed = 7;
+  const random = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const probabilities = Array.from({ length: n }, random);
+  const labels = probabilities.map((p) => (random() < p * 0.02 ? 1 : 0));
+  const recordings = probabilities.map((_, i) => `r${i % 36}`);
+
+  it("gives the same rows per recording when split once, and a slider move costs little", async () => {
+    const { perRecording, perRecordingAt, recordingGroups } = await import("./evaluation");
+    const groups = recordingGroups({ probabilities, labels, recordings });
+    expect(perRecordingAt(groups, 0.8)).toEqual(perRecording({ probabilities, labels, recordings }, 0.8));
+    const started = performance.now();
+    for (let t = 0.5; t < 0.99; t += 0.01) perRecordingAt(groups, t);
+    // 49 cut-offs: well under a frame each.
+    expect((performance.now() - started) / 49).toBeLessThan(16);
+  });
+
+  it("thins a curve for drawing, keeping its ends", async () => {
+    const { rocCurve, thinned } = await import("./evaluation");
+    const roc = rocCurve(probabilities, labels);
+    const shown = thinned(roc);
+    expect(shown.length).toBeLessThanOrEqual(800);
+    expect(shown[0]).toEqual(roc[0]);
+    expect(shown.at(-1)).toEqual(roc.at(-1));
+    expect(thinned(roc.slice(0, 10))).toHaveLength(10);
+  });
+});

@@ -413,6 +413,8 @@ pub fn run() {
                 tracing::warn!(%error, "the app's own pointer is unavailable");
             }
             head_pose::spawn(handle.clone());
+            // Read the recordings for training in the background, so Model Lab's first plan does not wait on it.
+            label_training::warm_caches(&handle);
             drone::spawn_auto_connect(handle.clone());
 
             // `npm start` asks where to send its "please quit" first, so it can wait for the

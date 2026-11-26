@@ -146,26 +146,65 @@ export interface RecordingRow {
   falseAlarmRate?: number;
 }
 
-/** The held-out recordings one by one: a model that does well overall can do badly on one of them. */
-export function perRecording({ probabilities, labels, recordings }: Scored, threshold: number): RecordingRow[] {
-  const ids = [...new Set(recordings)];
-  return ids.map((recording) => {
-    const index = recordings.map((r, i) => i).filter((i) => recordings[i] === recording);
-    const p = index.map((i) => probabilities[i]);
-    const y = index.map((i) => labels[i]);
+/** One held-out recording's scores, and what does not depend on the cut-off (`recordingGroups`). */
+export interface RecordingGroup {
+  recording: string;
+  p: number[];
+  y: number[];
+  positives: number;
+  negatives: number;
+  meanScore: number;
+  auc?: number;
+}
+
+/** The held-out recordings' scores, split by recording once (in a single pass), with what does not change with the
+ * cut-off: moving the cut-off then only counts again (`perRecordingAt`), instead of splitting and sorting every time. */
+export function recordingGroups({ probabilities, labels, recordings }: Scored): RecordingGroup[] {
+  const byRecording = new Map<string, { p: number[]; y: number[] }>();
+  recordings.forEach((recording, i) => {
+    let group = byRecording.get(recording);
+    if (!group) byRecording.set(recording, (group = { p: [], y: [] }));
+    group.p.push(probabilities[i]);
+    group.y.push(labels[i]);
+  });
+  return [...byRecording].map(([recording, { p, y }]) => {
     const { positives, negatives } = counts(y);
-    const at = confusionAt(p, y, threshold);
     return {
-      recording,
-      windows: index.length,
-      gestureWindows: positives,
-      otherWindows: negatives,
+      recording, p, y, positives, negatives,
       meanScore: p.reduce((sum, v) => sum + v, 0) / Math.max(p.length, 1),
       auc: positives > 0 && negatives > 0 ? rocAuc(p, y) : undefined,
-      recall: positives > 0 ? at.recall : undefined,
-      falseAlarmRate: negatives > 0 ? at.falseAlarmRate : undefined,
     };
   });
+}
+
+/** Each recording's row at `threshold`, from `recordingGroups`. */
+export function perRecordingAt(groups: RecordingGroup[], threshold: number): RecordingRow[] {
+  return groups.map((g) => {
+    const at = confusionAt(g.p, g.y, threshold);
+    return {
+      recording: g.recording,
+      windows: g.p.length,
+      gestureWindows: g.positives,
+      otherWindows: g.negatives,
+      meanScore: g.meanScore,
+      auc: g.auc,
+      recall: g.positives > 0 ? at.recall : undefined,
+      falseAlarmRate: g.negatives > 0 ? at.falseAlarmRate : undefined,
+    };
+  });
+}
+
+/** The held-out recordings one by one: a model that does well overall can do badly on one of them. */
+export function perRecording(scored: Scored, threshold: number): RecordingRow[] {
+  return perRecordingAt(recordingGroups(scored), threshold);
+}
+
+/** At most about `most` of a curve's points, for drawing: evenly spaced, with the first and last kept. A screen cannot
+ * show more, and tens of thousands made each chart slow to draw. Figures (AUC, exports) use the whole curve. */
+export function thinned(points: Point[], most = 800): Point[] {
+  if (points.length <= most) return points;
+  const step = (points.length - 1) / (most - 1);
+  return Array.from({ length: most }, (_, k) => points[Math.round(k * step)]);
 }
 
 const csvCell = (value: string | number | undefined): string => {

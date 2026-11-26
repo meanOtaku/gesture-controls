@@ -392,6 +392,40 @@ pub(crate) fn dataset_exists(dir: &std::path::Path, id: &str) -> bool {
 /// The identity a recording is sealed with when a model is trained on it: the SHA-256 of the single file, or of the pair of
 /// files (or, for a folder converted from a single file, of the file it was made from: the data is the same).
 pub(crate) fn dataset_sha(path: &std::path::Path) -> Result<String, String> {
+    // Remembered while the files it is made from are unchanged (their sizes and change times): planning a run asks for
+    // every chosen recording's, and reading and hashing a hundred recordings took seconds each time a choice changed.
+    let files: Vec<PathBuf> = if path.is_dir() {
+        [dataset_files::META_FILE, dataset_files::PPG_FILE, dataset_files::IMU_FILE]
+            .iter()
+            .map(|name| path.join(name))
+            .collect()
+    } else {
+        vec![path.to_path_buf()]
+    };
+    let stamps: Vec<Option<(u64, std::time::SystemTime)>> = files
+        .iter()
+        .map(|f| fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?))))
+        .collect();
+    if let Ok(cache) = DATASET_SHAS.lock()
+        && let Some((was, sha)) = cache.get(path)
+        && *was == stamps
+    {
+        return Ok(sha.clone());
+    }
+    let sha = read_dataset_sha(path)?;
+    if let Ok(mut cache) = DATASET_SHAS.lock() {
+        cache.insert(path.to_path_buf(), (stamps, sha.clone()));
+    }
+    Ok(sha)
+}
+
+type ShaCache = std::sync::Mutex<
+    std::collections::BTreeMap<PathBuf, (Vec<Option<(u64, std::time::SystemTime)>>, String)>,
+>;
+static DATASET_SHAS: std::sync::LazyLock<ShaCache> = std::sync::LazyLock::new(Default::default);
+
+/// [`dataset_sha`], worked out from the files.
+fn read_dataset_sha(path: &std::path::Path) -> Result<String, String> {
     if path.is_dir() {
         let read = |name: &str| {
             fs::read_to_string(path.join(name))
