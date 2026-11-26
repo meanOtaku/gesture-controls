@@ -119,6 +119,17 @@ fn training(app: &AppHandle, route: &str, path: &str) -> Option<(u16, String)> {
                     Ok(serde_json::json!({ "activated": id }))
                 }),
         ),
+        // How long the Recordings page's calls take, in ms.
+        "/time/recordings" => json((|| {
+            let started = std::time::Instant::now();
+            let list = tauri::async_runtime::block_on(crate::model_lab::list_model_datasets(app.clone()))?;
+            let listed = started.elapsed().as_millis();
+            let started = std::time::Instant::now();
+            tauri::async_runtime::block_on(label_training::find_same_session_recordings(app.clone()))?;
+            let sessions = started.elapsed().as_millis();
+            let bytes = serde_json::to_string(&list).map_err(|e| e.to_string())?.len();
+            Ok(serde_json::json!({ "listMs": listed, "recordings": list.len(), "listBytes": bytes, "sameSessionsMs": sessions }))
+        })()),
         "/train/status" => json(
             serde_json::to_value(label_training::get_label_training_status(app.state()))
                 .map_err(|e| e.to_string()),

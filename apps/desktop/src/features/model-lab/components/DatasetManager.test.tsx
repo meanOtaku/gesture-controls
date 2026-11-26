@@ -10,6 +10,7 @@ import { UNDO_MS } from "../../../components/app/OperationFeedback";
 import type { DatasetSummary } from "../types";
 import { formatTime } from "../labelModels";
 import { DatasetManager } from "./DatasetManager";
+import * as recordingNames from "../recordingNames";
 
 afterEach(() => {
   cleanup();
@@ -339,5 +340,19 @@ describe("DatasetManager label columns per group", () => {
     expect(onGroupColumns).toHaveBeenNthCalledWith(1, "Checked", ["manual_label", "label"], true);
     expect(onGroupColumns).toHaveBeenNthCalledWith(2, "Manual Verified", null, true);
     window.localStorage.removeItem("recordingGroup.Manual Verified");
+  });
+});
+
+describe("DatasetManager with many recordings", () => {
+  it("redraws only the row that changed when one is chosen", () => {
+    const many: DatasetSummary[] = Array.from({ length: 40 }, (_, i) => ({ ...dataset, id: `d${i}`, sequence: i + 1, originalFilename: `s${i}.csv` }));
+    setup({ datasets: many });
+    const boxes = screen.getAllByRole("checkbox", { name: /^Choose (?!every)/ });
+    const title = vi.spyOn(recordingNames, "recordingTitle");
+    fireEvent.click(boxes[3]);
+    expect(boxes[3]).toBeChecked();
+    // The row ticked redraws, not all forty.
+    expect(title.mock.calls.length).toBeLessThan(10);
+    title.mockRestore();
   });
 });

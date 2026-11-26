@@ -2,7 +2,7 @@ import { AnimatedNumber } from "../../../components/app/AnimatedNumber";
 import { describeContext } from "../../telemetry/sessionContext";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRightIcon } from "lucide-react";
-import { useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { SectionHeader } from "../../../components/app/SectionHeader";
 import { SuggestInput } from "../../../components/app/SuggestInput";
 import {
@@ -30,7 +30,7 @@ import { LabelSwatch } from "../../labels/labelColor";
 import { choiceFor, DEFAULT_CHOICE, LABEL_COLUMN_CHOICES, type GroupSettings, type LabelColumnsChoice } from "../labelColumns";
 import { formatTime } from "../labelModels";
 import { defaultTitle, labelsFromText, recordingName, recordingTitle } from "../recordingNames";
-import { datasetLabels, describeGaps, describeQuality, recordingDay, recordingNumber, sameDataAs, type DatasetLabel, type DatasetSummary } from "../types";
+import { datasetLabels, describeGaps, describeQuality, recordingDay, recordingNumber, type DatasetLabel, type DatasetSummary } from "../types";
 
 function readFileAsText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -168,10 +168,10 @@ function SessionCopiesFinder({ datasets, disabled, onDelete }: { datasets: Datas
 }
 
 /** Imports and manages recorded session CSVs. */
-export function DatasetManager({ desktopAvailable, datasets, loading, importing, error, pendingDeleteIds, onImport, onImportFolder, onConverted, onDelete, onSeal, onGroup, onRename, groupSettings = null, onGroupColumns, labels = [] }: DatasetManagerProps) {
-  const days = [...new Set(datasets.map(recordingDay))].sort();
-  const allLabels = [...new Set(datasets.flatMap(datasetLabels))].filter(Boolean).sort();
-  const sealedCount = datasets.filter((dataset) => dataset.sealed).length;
+export function DatasetManager({ desktopAvailable, datasets, loading, importing, error, pendingDeleteIds, onImport, onImportFolder, onConverted, onDelete, onSeal, onGroup, onRename, groupSettings = null, onGroupColumns, labels = NO_LABELS }: DatasetManagerProps) {
+  const days = useMemo(() => [...new Set(datasets.map(recordingDay))].sort(), [datasets]);
+  const allLabels = useMemo(() => [...new Set(datasets.flatMap(datasetLabels))].filter(Boolean).sort(), [datasets]);
+  const sealedCount = useMemo(() => datasets.filter((dataset) => dataset.sealed).length, [datasets]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [filter, setFilter] = useState<RecordingFilter>(NO_FILTER);
   const [leaving, setLeaving] = useState<Set<string>>(new Set());
@@ -185,11 +185,13 @@ export function DatasetManager({ desktopAvailable, datasets, loading, importing,
     await onRename(renaming.id, renaming.text.trim() || null);
     setRenaming(null);
   };
-  const groups = groupNames(datasets);
-  const shown = filterRecordings(datasets, filter).filter((dataset) => !leaving.has(dataset.id));
+  const groups = useMemo(() => groupNames(datasets), [datasets]);
+  // Worked out again only when the recordings, the search or what is leaving change, not on every tick.
+  const shown = useMemo(() => filterRecordings(datasets, filter).filter((dataset) => !leaving.has(dataset.id)), [datasets, filter, leaving]);
   // Only what is still listed counts as picked.
   const chosen = datasets.filter((dataset) => picked.has(dataset.id));
-  const copies = extraCopies(datasets.filter((dataset) => !leaving.has(dataset.id)));
+  const shownGroups = useMemo(() => groupRecordings(shown), [shown]);
+  const copies = useMemo(() => extraCopies(datasets.filter((dataset) => !leaving.has(dataset.id))), [datasets, leaving]);
   const setPick = (id: string, on: boolean) =>
     setPicked((previous) => {
       const next = new Set(previous);
@@ -228,92 +230,26 @@ export function DatasetManager({ desktopAvailable, datasets, loading, importing,
     await onImport({ filename: file.name, csvContent: await readFileAsText(file) });
   };
 
+  // The handlers rows call, kept in one stable place so a row redraws only when its own props change.
+  const actions = useRef<RowActions>(null as unknown as RowActions);
+  actions.current = {
+    setPick,
+    rename: (id, text = "") => setRenaming(id === null ? null : { id, text }),
+    saveName: () => void saveName(),
+    seal: (ids, sealed) => void onSeal?.(ids, sealed),
+    deleteAll,
+  };
+  // Recordings holding the same data, found once for the whole list.
+  const twinsOf = useMemo(() => {
+    const bySha = new Map<string, DatasetSummary[]>();
+    for (const dataset of datasets) if (dataset.contentSha) bySha.set(dataset.contentSha, [...(bySha.get(dataset.contentSha) ?? []), dataset]);
+    return (dataset: DatasetSummary) => (dataset.contentSha ? (bySha.get(dataset.contentSha) ?? []).filter((other) => other.id !== dataset.id) : NO_TWINS);
+  }, [datasets]);
+  const nameOf = useMemo(() => new Map(datasets.map((dataset) => [dataset.id, recordingName(dataset)])), [datasets]);
   const recordingItem = (dataset: DatasetSummary) => (
-    <li key={dataset.id} className="recipe-item">
-      <Checkbox checked={picked.has(dataset.id)} aria-label={`Choose ${recordingName(dataset)}`} onCheckedChange={(on) => setPick(dataset.id, Boolean(on))} />
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="text-sm">
-          {dataset.sequence ? <strong className="mr-2 font-mono" aria-label={`Recording ${dataset.sequence}`}>{recordingNumber(dataset)}</strong> : null}
-          {renaming?.id === dataset.id ? (
-            <form className="inline-flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void saveName(); }}>
-              <Input
-                aria-label={`Name of ${defaultTitle(dataset)}`}
-                className="h-8 w-64"
-                autoFocus
-                maxLength={80}
-                placeholder={defaultTitle(dataset)}
-                value={renaming.text}
-                onChange={(event) => setRenaming({ id: dataset.id, text: event.target.value })}
-                onKeyDown={(event) => { if (event.key === "Escape") setRenaming(null); }}
-              />
-              <Button type="submit" size="sm">Save</Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setRenaming(null)}>Cancel</Button>
-            </form>
-          ) : (
-            <span className="font-medium">{recordingTitle(dataset)}</span>
-          )}
-          {dataset.camera ? <Badge variant="secondary" className="ml-2">Camera</Badge> : <Badge variant="outline" className="ml-2" title="No hand landmarks: the Labelling page cannot draw the hand">No camera</Badge>}
-          {dataset.sealed && <Badge variant="outline" className="ml-2">Sealed for the final test</Badge>}
-          {dataset.review?.status === "reviewed" && <Badge variant="secondary" className="ml-2">Labels reviewed</Badge>}
-          {dataset.review?.status === "needs_work" && <Badge variant="destructive" className="ml-2">Labels need work</Badge>}
-        </span>
-        <span className="break-all text-xs text-muted-foreground">{dataset.name ? `${defaultTitle(dataset)} · ` : ""}{dataset.originalFilename}</span>
-        {labelsFromText(dataset) && <small className={dataset.labelsFrom === "motion" ? "text-xs text-amber-600 dark:text-amber-400" : "text-xs text-muted-foreground"}>{labelsFromText(dataset)}</small>}
-        <small className="text-xs text-muted-foreground">{datasetLabels(dataset).map((label) => <LabelSwatch key={label} label={label} catalogue={labels} />)}{dataset.label.replaceAll("_", " ")} · {<AnimatedNumber value={dataset.rowCount} />} rows{dataset.twoFiles ? " · two files" : ""}{dataset.importedAt ? ` · imported ${formatTime(dataset.importedAt)}` : ""}</small>
-        {(() => {
-          const quality = describeQuality(dataset.quality);
-          return quality && <small className={quality.warn ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{quality.text}</small>;
-        })()}
-        {(() => {
-          const twins = sameDataAs(dataset, datasets);
-          return twins.length > 0 && (
-            <small className="text-xs text-destructive" role="note">
-              Same data as {twins.map(recordingName).join(", ")}: delete one, or it counts twice in training and in every test.
-            </small>
-          );
-        })()}
-        {dataset.review?.status === "needs_work" && dataset.review.note && <small className="text-xs text-destructive">To do: {dataset.review.note}</small>}
-        {dataset.context && Object.keys(dataset.context).length > 0 && (
-          <small className="text-xs text-muted-foreground">Recorded: {describeContext(dataset.context)}</small>
-        )}
-        {dataset.derivedFrom && (
-          <small className="text-xs text-muted-foreground">
-            New version of {(() => {
-              const source = datasets.find((other) => other.id === dataset.derivedFrom);
-              return source ? recordingName(source) : "a recording since deleted";
-            })()}, labelled by hand
-          </small>
-        )}
-        {(() => {
-          const gaps = describeGaps(dataset.gaps);
-          return gaps && <small className={gaps.warn ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{gaps.warn ? "Watch stream stalled: " : ""}{gaps.text}</small>;
-        })()}
-      </div>
-      {onRename && renaming?.id !== dataset.id && (
-        <Button type="button" variant="outline" aria-label={`Rename ${recordingName(dataset)}`} onClick={() => setRenaming({ id: dataset.id, text: dataset.name ?? "" })}>Rename</Button>
-      )}
-      <Button type="button" variant="outline" onClick={() => appNavigation.openInLabelling({ datasetId: dataset.id, atMs: 0 })}>Label</Button>
-      {onSeal && (
-        <Button type="button" variant="outline" onClick={() => void onSeal([dataset.id], !dataset.sealed)}>
-          {dataset.sealed ? "Unseal" : "Seal"}
-        </Button>
-      )}
-      <AlertDialog>
-        <AlertDialogTrigger asChild><Button type="button" variant="outline" disabled={pendingDeleteIds.has(dataset.id)}>Delete</Button></AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this recording?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This permanently deletes {recordingName(dataset)} ({<AnimatedNumber value={dataset.rowCount} />} rows) from the desktop app. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep it</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => deleteAll([dataset.id])}>Delete</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </li>
+    <RecordingRow key={dataset.id} dataset={dataset} picked={picked.has(dataset.id)} renaming={renaming?.id === dataset.id ? renaming.text : null}
+      twins={twinsOf(dataset)} sourceName={dataset.derivedFrom ? nameOf.get(dataset.derivedFrom) ?? null : null} labels={labels}
+      pendingDelete={pendingDeleteIds.has(dataset.id)} canRename={Boolean(onRename)} canSeal={Boolean(onSeal)} actions={actions} />
   );
 
   return (
@@ -466,7 +402,7 @@ export function DatasetManager({ desktopAvailable, datasets, loading, importing,
               {shown.map(recordingItem)}
             </ul>
           ) : (
-            groupRecordings(shown).map((group) => {
+            shownGroups.map((group) => {
               const inGroup = group.recordings;
               const list = (
                 <ul className="flex flex-col gap-2" aria-label={group.name === null ? "Recordings in no group" : `Recordings in ${group.name}`}>
@@ -519,6 +455,124 @@ export function DatasetManager({ desktopAvailable, datasets, loading, importing,
     </Card>
   );
 }
+
+/** What a recording row asks the list to do. */
+interface RowActions {
+  setPick: (id: string, on: boolean) => void;
+  /** Starts or changes renaming `id` (null stops). */
+  rename: (id: string | null, text?: string) => void;
+  saveName: () => void;
+  seal: (ids: string[], sealed: boolean) => void;
+  deleteAll: (ids: string[]) => void;
+}
+
+const NO_TWINS: DatasetSummary[] = [];
+const NO_LABELS: DatasetLabel[] = [];
+/** At most this many of a recording's labels are named in its row; the rest are counted. */
+const LABELS_SHOWN = 6;
+
+/** One recording in the list. Memoized: with a hundred recordings, every row redrawing on each tick or keystroke made the
+ * page lag, so a row redraws only when its own recording, choice or name changes. */
+const RecordingRow = memo(function RecordingRow({ dataset, picked, renaming, twins, sourceName, labels, pendingDelete, canRename, canSeal, actions }: {
+  dataset: DatasetSummary;
+  picked: boolean;
+  /** The name being typed, while this row is renamed. */
+  renaming: string | null;
+  /** Other recordings with the same data. */
+  twins: DatasetSummary[];
+  /** The name of the recording this one is a new version of, if it still exists. */
+  sourceName: string | null;
+  labels: DatasetLabel[];
+  pendingDelete: boolean;
+  canRename: boolean;
+  canSeal: boolean;
+  actions: { current: RowActions };
+}) {
+  const allLabels = datasetLabels(dataset);
+  const shownLabels = allLabels.slice(0, LABELS_SHOWN);
+  return (
+    <li key={dataset.id} className="recipe-item">
+      <Checkbox checked={picked} aria-label={`Choose ${recordingName(dataset)}`} onCheckedChange={(on) => actions.current.setPick(dataset.id, Boolean(on))} />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="text-sm">
+          {dataset.sequence ? <strong className="mr-2 font-mono" aria-label={`Recording ${dataset.sequence}`}>{recordingNumber(dataset)}</strong> : null}
+          {renaming !== null ? (
+            <form className="inline-flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); actions.current.saveName(); }}>
+              <Input
+                aria-label={`Name of ${defaultTitle(dataset)}`}
+                className="h-8 w-64"
+                autoFocus
+                maxLength={80}
+                placeholder={defaultTitle(dataset)}
+                value={renaming}
+                onChange={(event) => actions.current.rename(dataset.id, event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Escape") actions.current.rename(null); }}
+              />
+              <Button type="submit" size="sm">Save</Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => actions.current.rename(null)}>Cancel</Button>
+            </form>
+          ) : (
+            <span className="font-medium">{recordingTitle(dataset)}</span>
+          )}
+          {dataset.camera ? <Badge variant="secondary" className="ml-2">Camera</Badge> : <Badge variant="outline" className="ml-2" title="No hand landmarks: the Labelling page cannot draw the hand">No camera</Badge>}
+          {dataset.sealed && <Badge variant="outline" className="ml-2">Sealed for the final test</Badge>}
+          {dataset.review?.status === "reviewed" && <Badge variant="secondary" className="ml-2">Labels reviewed</Badge>}
+          {dataset.review?.status === "needs_work" && <Badge variant="destructive" className="ml-2">Labels need work</Badge>}
+        </span>
+        <span className="break-all text-xs text-muted-foreground">{dataset.name ? `${defaultTitle(dataset)} · ` : ""}{dataset.originalFilename}</span>
+        {labelsFromText(dataset) && <small className={dataset.labelsFrom === "motion" ? "text-xs text-amber-600 dark:text-amber-400" : "text-xs text-muted-foreground"}>{labelsFromText(dataset)}</small>}
+        <small className="text-xs text-muted-foreground" title={allLabels.length > shownLabels.length ? dataset.label : undefined}>{shownLabels.map((label) => <LabelSwatch key={label} label={label} catalogue={labels} />)}{allLabels.length > shownLabels.length ? `${shownLabels.join(", ").replaceAll("_", " ")} and ${allLabels.length - shownLabels.length} more` : dataset.label.replaceAll("_", " ")} · {dataset.rowCount.toLocaleString("en-US")} rows{dataset.twoFiles ? " · two files" : ""}{dataset.importedAt ? ` · imported ${formatTime(dataset.importedAt)}` : ""}</small>
+        {(() => {
+          const quality = describeQuality(dataset.quality);
+          return quality && <small className={quality.warn ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{quality.text}</small>;
+        })()}
+        {(() => {
+          return twins.length > 0 && (
+            <small className="text-xs text-destructive" role="note">
+              Same data as {twins.map(recordingName).join(", ")}: delete one, or it counts twice in training and in every test.
+            </small>
+          );
+        })()}
+        {dataset.review?.status === "needs_work" && dataset.review.note && <small className="text-xs text-destructive">To do: {dataset.review.note}</small>}
+        {dataset.context && Object.keys(dataset.context).length > 0 && (
+          <small className="text-xs text-muted-foreground">Recorded: {describeContext(dataset.context)}</small>
+        )}
+        {dataset.derivedFrom && (
+          <small className="text-xs text-muted-foreground">
+            New version of {sourceName ?? "a recording since deleted"}, labelled by hand
+          </small>
+        )}
+        {(() => {
+          const gaps = describeGaps(dataset.gaps);
+          return gaps && <small className={gaps.warn ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{gaps.warn ? "Watch stream stalled: " : ""}{gaps.text}</small>;
+        })()}
+      </div>
+      {canRename && renaming === null && (
+        <Button type="button" variant="outline" aria-label={`Rename ${recordingName(dataset)}`} onClick={() => actions.current.rename(dataset.id, dataset.name ?? "")}>Rename</Button>
+      )}
+      <Button type="button" variant="outline" onClick={() => appNavigation.openInLabelling({ datasetId: dataset.id, atMs: 0 })}>Label</Button>
+      {canSeal && (
+        <Button type="button" variant="outline" onClick={() => actions.current.seal([dataset.id], !dataset.sealed)}>
+          {dataset.sealed ? "Unseal" : "Seal"}
+        </Button>
+      )}
+      <AlertDialog>
+        <AlertDialogTrigger asChild><Button type="button" variant="outline" disabled={pendingDelete}>Delete</Button></AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this recording?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes {recordingName(dataset)} ({dataset.rowCount.toLocaleString("en-US")} rows) from the desktop app. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => actions.current.deleteAll([dataset.id])}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </li>);
+});
 
 /** Whether a group of recordings was left open, remembered per group name; a browser that will not say means closed. */
 function readGroupOpen(name: string): boolean {
