@@ -952,9 +952,14 @@ impl LabelRuntimeHost {
     }
 
     /// What the Inspect view shows about a model (see `ModelInspectionView`).
-    pub fn inspect_model(&self, app: &AppHandle, id: &str) -> Result<ModelInspectionView, String> {
+    pub fn inspect_model(
+        &self,
+        app: &AppHandle,
+        id: &str,
+        output: Option<&str>,
+    ) -> Result<ModelInspectionView, String> {
         let version = self.version_for(id)?;
-        read_model_inspection(&Self::model_lab_dir(app)?, &version)
+        read_model_inspection_of(&Self::model_lab_dir(app)?, &version, output)
     }
 
     /// Moves a model between Draft, Evaluated, Approved and Archived. Becoming active is only through activation.
@@ -1885,10 +1890,28 @@ pub struct ModelInspectionView {
 }
 
 /// Reads a model's manifest and (if it was trained here) its inspection from the model-lab directory.
-pub fn read_model_inspection(
+#[cfg(test)]
+fn read_model_inspection(
     model_lab_dir: &std::path::Path,
     version: &model_lab_core::ModelVersion,
 ) -> Result<ModelInspectionView, String> {
+    read_model_inspection_of(model_lab_dir, version, None)
+}
+
+/// [`read_model_inspection`] for one gesture of a multi-gesture model (`output`, one of its outputs): the trainer's
+/// inspection of that gesture (`gestures/<label>/inspection.json` in its run), so each gesture's scores, figures and
+/// cut-off can be looked at. None, or the model's own label, gives the model's own.
+pub fn read_model_inspection_of(
+    model_lab_dir: &std::path::Path,
+    version: &model_lab_core::ModelVersion,
+    output: Option<&str>,
+) -> Result<ModelInspectionView, String> {
+    let output = output.filter(|o| *o != version.label.as_str());
+    if let Some(o) = output
+        && !version.outputs.iter().any(|out| out.label.as_str() == o)
+    {
+        return Err(format!("'{o}' is not one of this model's gestures"));
+    }
     let dir = model_lab_dir.join(&version.artifact_dir);
     let manifest = std::fs::read(dir.join("manifest.json"))
         .map_err(|e| format!("could not read the model's manifest: {e}"))
@@ -1898,10 +1921,11 @@ pub fn read_model_inspection(
         })?;
     let (origin, inspection) = match &version.origin {
         model_lab_core::ModelOrigin::Trained { run_id } => {
-            let path = model_lab_dir
-                .join("training-runs")
-                .join(run_id.to_string())
-                .join("inspection.json");
+            let run = model_lab_dir.join("training-runs").join(run_id.to_string());
+            let path = match output {
+                Some(o) => run.join("gestures").join(o).join("inspection.json"),
+                None => run.join("inspection.json"),
+            };
             let inspection = std::fs::read(&path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
@@ -1911,7 +1935,7 @@ pub fn read_model_inspection(
     };
     Ok(ModelInspectionView {
         id: version.id.to_string(),
-        label: version.label.to_string(),
+        label: output.unwrap_or(version.label.as_str()).to_string(),
         origin: origin.into(),
         manifest,
         inspection,
@@ -1945,8 +1969,9 @@ pub fn inspect_label_model(
     app: AppHandle,
     host: State<'_, LabelRuntimeHost>,
     id: String,
+    output: Option<String>,
 ) -> Result<ModelInspectionView, String> {
-    host.inspect_model(&app, &id)
+    host.inspect_model(&app, &id, output.as_deref())
 }
 
 /// Whether each running model can catch a gesture now (see [`LabelRuntimeHost::readiness`]).
@@ -2814,6 +2839,34 @@ mod tests {
         let view = read_model_inspection(root.path(), &imported).unwrap();
         assert_eq!(view.origin, "imported");
         assert!(view.inspection.is_none());
+
+        // A multi-gesture model's gesture: that gesture's inspection, from its folder in the run.
+        let mut multi = trained.clone();
+        multi.outputs = vec![
+            model_lab_core::ModelOutput {
+                label: multi.label.clone(),
+                index: 1,
+                thresholds: model_lab_core::Thresholds::default(),
+                figures: None,
+            },
+            model_lab_core::ModelOutput {
+                label: model_lab_core::LabelId::new("pinch_in").unwrap(),
+                index: 2,
+                thresholds: model_lab_core::Thresholds::default(),
+                figures: None,
+            },
+        ];
+        std::fs::create_dir_all(root.path().join("training-runs/run-9/gestures/pinch_in")).unwrap();
+        std::fs::write(
+            root.path().join("training-runs/run-9/gestures/pinch_in/inspection.json"),
+            br#"{"version":2,"target":"pinch_in"}"#,
+        )
+        .unwrap();
+        let view = read_model_inspection_of(root.path(), &multi, Some("pinch_in")).unwrap();
+        assert_eq!((view.label.as_str(), &view.inspection.unwrap()["target"]), ("pinch_in", &serde_json::json!("pinch_in")));
+        let own = read_model_inspection_of(root.path(), &multi, Some(multi.label.as_str())).unwrap();
+        assert_eq!(own.inspection.unwrap()["version"], 1, "its own label is the model's own inspection");
+        assert!(read_model_inspection_of(root.path(), &multi, Some("fist")).unwrap_err().contains("not one of"));
 
         // A model whose files are gone says so instead of showing nothing.
         let gone = tempfile::tempdir().unwrap();

@@ -140,3 +140,21 @@ describe("ModelInspector", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 });
+
+describe("ModelInspector for a model of several gestures", () => {
+  it("looks at each gesture's scores and sets that gesture's cut-off", async () => {
+    const outputs = [
+      { label: "pinch", activation: 0.8, release: 0.75, active: false, evaluation: null },
+      { label: "pinch_out", activation: 0.6, release: 0.55, active: false, evaluation: null },
+    ];
+    await open(view(trees), [model("pinch-abc", "pinch", { outputs })]);
+    const picker = screen.getByRole("combobox", { name: "Gesture to look at" });
+    expect(picker).toHaveValue("pinch");
+    invokeMock.mockResolvedValue(view(trees, { label: "pinch_out" }));
+    fireEvent.change(picker, { target: { value: "pinch_out" } });
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("inspect_label_model", { id: "pinch-abc", output: "pinch_out" }));
+    await screen.findByRole("status", { name: "Model summary" });
+    // Its cut-off starts at the one pinch_out runs at.
+    expect(screen.getByRole("spinbutton")).toHaveValue(60);
+  });
+});

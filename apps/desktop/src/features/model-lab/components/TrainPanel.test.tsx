@@ -495,3 +495,14 @@ describe("TrainPanel training plan", () => {
     expect(await screen.findByRole("status", { name: "Run in progress" })).toHaveTextContent("Training a model for pinch_out.");
   });
 });
+
+describe("TrainPanel closing", () => {
+  it("folds back to choosing gestures when closed without training", async () => {
+    setup();
+    choose("snap");
+    expect(screen.getByRole("button", { name: "Train model" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("button", { name: "Train model" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Gestures to teach" })).toHaveTextContent("Choose one or more");
+  });
+});

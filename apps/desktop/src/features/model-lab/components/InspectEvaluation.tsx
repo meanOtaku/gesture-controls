@@ -22,8 +22,10 @@ const fixed = (value: number, digits = 3) => value.toFixed(digits);
  * cut-off would do, where its scores fall, whether they can be taken as probabilities, and how each recording went. With a
  * second model of the same label, the curves are drawn together. Everything can be saved for charting elsewhere.
  */
-export function InspectEvaluation({ inspection, other, otherName, model, desktopAvailable = false }: {
+export function InspectEvaluation({ inspection, other, otherName, model, output, desktopAvailable = false }: {
   inspection: Inspection;
+  /** For one gesture of a multi-gesture model: that gesture, and the cut-off its output runs at now. */
+  output?: { label: string; activation: number };
   other?: Inspection | null;
   otherName?: string;
   /** The model as registered: its cut-off now, and the one a new cut-off is set on. */
@@ -31,15 +33,15 @@ export function InspectEvaluation({ inspection, other, otherName, model, desktop
   desktopAvailable?: boolean;
 }) {
   const { probabilities, labels, recordings, threshold: modelThreshold } = inspection.evaluation;
-  const running = model?.activation ?? null;
+  const running = output?.activation ?? model?.activation ?? null;
   const [threshold, setThreshold] = useState(running ?? modelThreshold);
   const [applying, setApplying] = useState(false);
   const apply = async (cutOff: number) => {
     if (!model) return;
     setApplying(true);
     try {
-      await invoke("set_label_model_threshold", { id: model.id, activation: cutOff });
-      OperationFeedback.success("Cut-off", `${modelName(model)} now runs at ${cutOffPercent(cutOff)}.`);
+      await invoke("set_label_model_threshold", { id: model.id, ...(output ? { output: output.label } : {}), activation: cutOff });
+      OperationFeedback.success("Cut-off", `${output ? `${modelName(model)}'s ${output.label}` : modelName(model)} now runs at ${cutOffPercent(cutOff)}.`);
     } catch (err) {
       OperationFeedback.error("Cut-off", String(err));
     } finally {

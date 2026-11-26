@@ -465,6 +465,8 @@ export const TrainPanel = memo(function TrainPanel({ desktopAvailable, labels, d
 
             <div className="flex flex-wrap items-center gap-2">
               {running === null && <Button type="button" disabled={!canStart} onClick={() => void start()}>Train model</Button>}
+              {/* Not training after all: clears the gestures chosen, which folds the card back to choosing them. */}
+              {running === null && <Button type="button" variant="outline" onClick={() => { chooseTarget(""); setPlan(null); }}>Close</Button>}
             </div>
           </>
         )}

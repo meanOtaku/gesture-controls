@@ -10,6 +10,7 @@
 //! - `/train/plan?request=/path/to/request.json`, `/train/start?request=...`: plan or start a Model Lab training run from
 //!   a `TrainRequest` in a file, as the Train panel would (a model of many gestures is long to pick by hand);
 //!   `/train/status`: the run under way.
+//! - `/models/activate?id=<model version>`: activates an approved model, as Model Lab's Activate does (rolled back there).
 //!
 //! Release builds have none of this: anything on the machine could otherwise move the pointer and click.
 
@@ -110,6 +111,14 @@ fn training(app: &AppHandle, route: &str, path: &str) -> Option<(u16, String)> {
             ))?;
             Ok(serde_json::json!({ "runId": run }))
         })),
+        "/models/activate" => json(
+            query(path, "id")
+                .ok_or_else(|| "give id=<model version>".to_string())
+                .and_then(|id| {
+                    app.state::<crate::label_runtime::LabelRuntimeHost>().activate_model(app, id)?;
+                    Ok(serde_json::json!({ "activated": id }))
+                }),
+        ),
         "/train/status" => json(
             serde_json::to_value(label_training::get_label_training_status(app.state()))
                 .map_err(|e| e.to_string()),

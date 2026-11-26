@@ -24,6 +24,11 @@ export function ModelInspector({ id, onClose, models = [] }: { id: string; onClo
   const [compareId, setCompareId] = useState("");
   const [compare, setCompare] = useState<ModelInspectionView | null>(null);
   const [compareError, setCompareError] = useState<string | null>(null);
+  // A multi-gesture model: which of its gestures is looked at (its own label when "").
+  const [output, setOutput] = useState("");
+  const registered = models.find((model) => model.id === id) ?? null;
+  const outputs = registered?.outputs ?? [];
+  const chosenOutput = outputs.find((o) => o.label === output) ?? null;
 
   useEffect(() => {
     let stale = false;
@@ -32,14 +37,15 @@ export function ModelInspector({ id, onClose, models = [] }: { id: string; onClo
     setCompareId("");
     void (async () => {
       try {
-        const next = await invoke<ModelInspectionView>("inspect_label_model", { id });
+        const next = await invoke<ModelInspectionView>("inspect_label_model", { id, ...(output ? { output } : {}) });
         if (!stale) setView(next);
       } catch (err) {
         if (!stale) setError(String(err));
       }
     })();
     return () => { stale = true; };
-  }, [id]);
+  }, [id, output]);
+  useEffect(() => setOutput(""), [id]);
 
   useEffect(() => {
     let stale = false;
@@ -115,6 +121,15 @@ export function ModelInspector({ id, onClose, models = [] }: { id: string; onClo
               {typeof auc === "number" && <Badge variant="outline">Held-out ROC AUC {<AnimatedNumber value={auc} digits={2} />}</Badge>}
               {monitorOnly && <Badge variant="secondary">Monitor only</Badge>}
             </div>
+            {outputs.length > 1 && (
+              <label className="flex items-center gap-2 text-sm">
+                Gesture
+                <select className="recipe-select" aria-label="Gesture to look at" value={output || registered?.label} onChange={(event) => setOutput(event.target.value === registered?.label ? "" : event.target.value)}>
+                  {outputs.map((o) => <option key={o.label} value={o.label}>{o.label} (cut-off {Math.round(o.activation * 100)}%)</option>)}
+                </select>
+                <span className="field-hint">Each gesture of this model has its own scores and cut-off.</span>
+              </label>
+            )}
             {sameLabel.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex items-center gap-2 text-sm">
@@ -129,7 +144,8 @@ export function ModelInspector({ id, onClose, models = [] }: { id: string; onClo
               </div>
             )}
             {howItWorks}
-            <InspectEvaluation inspection={inspection} other={other} otherName={compare ? nameOf(compare.id) : undefined} model={models.find((entry) => entry.id === id) ?? null} desktopAvailable />
+            <InspectEvaluation key={output || "own"} inspection={inspection} other={other} otherName={compare ? nameOf(compare.id) : undefined} model={registered}
+              output={chosenOutput && output ? { label: chosenOutput.label, activation: chosenOutput.activation } : undefined} desktopAvailable />
             {inspection.multiGesture && (
               <section aria-label="Which gesture is mistaken for which" className="flex flex-col gap-2">
                 <h3 className="label">Which gesture is mistaken for which</h3>
