@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "apps/desktop/src-tauri",
+  "apps/desktop-gpui",
   "crates/protocol",
   "crates/system-control",
   "crates/automation",
