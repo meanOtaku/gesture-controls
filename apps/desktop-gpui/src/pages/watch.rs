@@ -369,10 +369,9 @@ pub fn render(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) 
                     .into_any_element(),
                 ),
             )
-            .child(
-                ui::body().child(ui::columns(
-                    3,
-                    vec![
+            .child(ui::body().child(ui::columns(
+                3,
+                vec![
                         ui::metric(
                             "Battery",
                             f64_at(&watch, "lastHeartbeat.batteryPercent")
@@ -400,8 +399,7 @@ pub fn render(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) 
                         )
                         .into_any_element(),
                     ],
-                )),
-            ),
+            ))),
     );
 
     // Diagnostics, folded away (`AdvancedSection`).

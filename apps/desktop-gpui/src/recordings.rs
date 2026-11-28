@@ -109,3 +109,168 @@ mod tests {
         assert!(describe_gaps(&d).is_none());
     }
 }
+
+/// `recordingWhen`: when the session was recorded, from its Recorder recording, its file name, or its import.
+pub fn recording_when(dataset: &Value) -> Option<String> {
+    if let Some(at) = str_at(dataset, "recordedAt").filter(|s| !s.is_empty()) {
+        return Some(at.to_string());
+    }
+    let name = str_at(dataset, "originalFilename").unwrap_or("");
+    // "2026-11-03T06-35-12.123Z" in a Recorder export's name.
+    let bytes = name.as_bytes();
+    for i in 0..bytes.len().saturating_sub(19) {
+        let s = &name[i..];
+        let ok = s.len() >= 20
+            && s.as_bytes()[4] == b'-'
+            && s.as_bytes()[7] == b'-'
+            && s.as_bytes()[10] == b'T'
+            && s.as_bytes()[13] == b'-'
+            && s.as_bytes()[16] == b'-'
+            && s[..4].chars().all(|c| c.is_ascii_digit());
+        if ok {
+            let rest = &s[19..];
+            let (millis, z) = match rest.strip_prefix('.') {
+                Some(r) => {
+                    let digits: String =
+                        r.chars().take_while(char::is_ascii_digit).take(3).collect();
+                    let after = &r[digits.len()..];
+                    (digits, after.starts_with('Z'))
+                }
+                None => ("000".into(), rest.starts_with('Z')),
+            };
+            if z {
+                return Some(format!(
+                    "{}T{}:{}:{}.{}Z",
+                    &s[..10],
+                    &s[11..13],
+                    &s[14..16],
+                    &s[17..19],
+                    millis
+                ));
+            }
+        }
+    }
+    str_at(dataset, "importedAt")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// `formatTime`: "03/11/2026 06:35 AM" in local time.
+pub fn format_time(iso: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(iso) {
+        Ok(at) => at
+            .with_timezone(&chrono::Local)
+            .format("%d/%m/%Y %I:%M %p")
+            .to_string(),
+        Err(_) => iso.to_string(),
+    }
+}
+
+/// `gestureSummary`: the gestures it holds, most first; a pinch's in, hold and out count once.
+pub fn gesture_summary(dataset: &Value) -> String {
+    let holds = dataset
+        .get("quality")
+        .and_then(|q| q.get("holds"))
+        .and_then(Value::as_object);
+    let Some(holds) = holds else {
+        return String::new();
+    };
+    let n = |k: &str| holds.get(k).and_then(Value::as_f64).unwrap_or(0.);
+    let pinches = n("pinch").max(n("pinch_in")).max(n("pinch_hold"));
+    let mut counted: Vec<(String, f64)> = holds
+        .iter()
+        .filter(|(l, _)| {
+            !["pinch", "pinch_in", "pinch_hold", "pinch_out", "left_out"].contains(&l.as_str())
+        })
+        .map(|(l, c)| (l.clone(), c.as_f64().unwrap_or(0.)))
+        .collect();
+    if pinches > 0. {
+        counted.push((
+            if pinches == 1. {
+                "pinch".into()
+            } else {
+                "pinches".into()
+            },
+            pinches,
+        ));
+    }
+    counted.retain(|(_, c)| *c > 0.);
+    counted.sort_by(|a, b| b.1.total_cmp(&a.1));
+    counted
+        .iter()
+        .map(|(l, c)| format!("{c} {}", l.replace('_', " ")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `recordingTitle`: your name for it, else when it was recorded and what it holds, else its file name.
+pub fn recording_title(dataset: &Value) -> String {
+    if let Some(name) = str_at(dataset, "name")
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        return name.to_string();
+    }
+    let parts: Vec<String> = [
+        recording_when(dataset)
+            .map(|w| format_time(&w))
+            .unwrap_or_default(),
+        gesture_summary(dataset),
+    ]
+    .into_iter()
+    .filter(|p| !p.is_empty())
+    .collect();
+    if parts.is_empty() {
+        str_at(dataset, "originalFilename")
+            .unwrap_or("")
+            .to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// `recordingName`: "#30 Monday pinches".
+pub fn recording_name(dataset: &Value) -> String {
+    let number = f64_at(dataset, "sequence")
+        .filter(|s| *s > 0.)
+        .map(|s| format!("#{s}"));
+    [number.unwrap_or_default(), recording_title(dataset)]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `datasetLabels`: the labels a recording trains on.
+pub fn dataset_labels(dataset: &Value) -> Vec<String> {
+    let labels: Vec<String> = crate::data::list_at(dataset, "labels")
+        .iter()
+        .filter_map(|l| l.as_str().map(str::to_string))
+        .collect();
+    if !labels.is_empty() {
+        return labels;
+    }
+    str_at(dataset, "label")
+        .filter(|l| !l.is_empty())
+        .map(|l| vec![l.to_string()])
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn names_and_summaries_read_as_in_the_react_app() {
+        let d = json!({ "sequence": 30, "originalFilename": "x.csv", "quality": { "holds": { "pinch_in": 20, "pinch_out": 20, "hand_open": 15 } } });
+        assert_eq!(gesture_summary(&d), "20 pinches, 15 hand open");
+        assert_eq!(
+            recording_when(&json!({ "originalFilename": "rec-2026-11-03T06-35-12.5Z.csv" }))
+                .as_deref(),
+            Some("2026-11-03T06:35:12.5Z")
+        );
+        assert!(recording_name(&d).starts_with("#30 20 pinches"));
+        assert_eq!(dataset_labels(&json!({ "label": "snap" })), ["snap"]);
+    }
+}

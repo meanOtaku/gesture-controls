@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use desktop_core::{
-    Host, automation, calibration, drone, head_pose, label_runtime, label_training, model_lab,
-    overlay, permissions, pointer_simulator, recording_bundle, sealed_test, settings, watch,
-    watch_power,
+    Host, automation, calibration, drone, export_copies, gesture_library, gesture_samples,
+    group_settings, head_pose, label_registry, label_runtime, label_training, model_lab, overlay,
+    permissions, pointer_simulator, recording_bundle, sealed_test, settings, watch, watch_power,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -141,6 +141,25 @@ pub fn invoke(host: &Host, name: &str, args: &Value) -> Result<Value, String> {
         )),
         "get_drone_state" => ok(drone::get_drone_state(h.state())),
         "drone_connect" => done(drone::drone_connect(h.state())),
+        "drone_heartbeat" => {
+            drone::drone_heartbeat(arg(args, "input")?, h.state());
+            Ok(Value::Null)
+        }
+        "drone_set_hold" => done(drone::drone_set_hold(arg(args, "enabled")?, h.state())),
+        "drone_set_headless" => done(drone::drone_set_headless(arg(args, "enabled")?, h.state())),
+        "drone_set_return" => done(drone::drone_set_return(arg(args, "enabled")?, h.state())),
+        "drone_reset_drift" => ok(drone::drone_reset_drift(h.state())),
+        "drone_arm" => done(drone::drone_arm(h)),
+        "drone_take_off" => done(drone::drone_take_off(h.state())),
+        "drone_calibrate_gyro" => done(drone::drone_calibrate_gyro(h.state())),
+        "drone_land" => ok(drone::drone_land(h.state())),
+        "drone_stop" => ok(drone::drone_stop(h.state())),
+        "adjust_system_volume" => done(overlay::adjust_system_volume(
+            arg(args, "delta")?,
+            h.clone(),
+            host.state(),
+            host.state(),
+        )),
         "drone_disconnect" => done(block(drone::drone_disconnect(h))),
         "get_permissions" => ok(permissions::get_permissions()),
         "request_permission" => done(permissions::request_permission(arg(args, "kind")?, h)),
@@ -163,6 +182,158 @@ pub fn invoke(host: &Host, name: &str, args: &Value) -> Result<Value, String> {
         "list_model_datasets" => done(block(model_lab::list_model_datasets(h))),
         "list_sealed_tests" => done(sealed_test::list_sealed_tests(h)),
         "list_recording_bundles" => done(recording_bundle::list_recording_bundles(h)),
+
+        // Labels and gestures.
+        "list_model_labels" => done(label_registry::list_model_labels(h.clone(), host.state())),
+        "create_model_label" => done(label_registry::create_model_label(
+            arg(args, "input")?,
+            h.clone(),
+            host.state(),
+        )),
+        "update_model_label" => done(label_registry::update_model_label(
+            arg(args, "input")?,
+            h.clone(),
+            host.state(),
+        )),
+        "add_gesture_phases" => done(label_registry::add_gesture_phases(
+            arg(args, "gesture")?,
+            h.clone(),
+            host.state(),
+        )),
+        "set_model_label_archived" => done(label_registry::set_model_label_archived(
+            arg(args, "id")?,
+            arg(args, "archived")?,
+            h.clone(),
+            host.state(),
+        )),
+        "save_label_archive_log" => done(label_registry::save_label_archive_log(
+            arg(args, "id")?,
+            arg(args, "log")?,
+            h.clone(),
+            host.state(),
+        )),
+        "delete_model_label" => done(label_registry::delete_model_label(
+            arg(args, "id")?,
+            h.clone(),
+            host.state(),
+            host.state(),
+        )),
+        "get_label_registry_usage" => ok(label_runtime::get_label_registry_usage(h.state())),
+        "list_gesture_definitions" => done(gesture_library::list_gesture_definitions(
+            h.clone(),
+            host.state(),
+        )),
+        "save_gesture_definition" => done(gesture_library::save_gesture_definition(
+            arg(args, "definition")?,
+            h.clone(),
+            host.state(),
+        )),
+        "delete_gesture_definition" => done(gesture_library::delete_gesture_definition(
+            arg(args, "id")?,
+            h.clone(),
+            host.state(),
+            host.state(),
+        )),
+        "list_gesture_samples" => done(gesture_samples::list_gesture_samples(
+            h.clone(),
+            host.state(),
+        )),
+        "save_gesture_samples" => done(gesture_samples::save_gesture_samples(
+            arg(args, "id")?,
+            arg(args, "samples")?,
+            h.clone(),
+            host.state(),
+        )),
+
+        // Models.
+        "activate_label_model" => done(label_runtime::activate_label_model(
+            h.clone(),
+            host.state(),
+            arg(args, "id")?,
+        )),
+        "deactivate_label_model" => done(label_runtime::deactivate_label_model(
+            h.clone(),
+            host.state(),
+            arg(args, "label")?,
+        )),
+        "set_label_model_state" => done(label_runtime::set_label_model_state(
+            h.clone(),
+            host.state(),
+            arg(args, "id")?,
+            arg(args, "state")?,
+        )),
+        "delete_label_model" => done(label_runtime::delete_label_model(
+            h.clone(),
+            host.state(),
+            arg(args, "id")?,
+        )),
+        "rename_label_model" => done(label_runtime::rename_label_model(
+            h.clone(),
+            host.state(),
+            arg(args, "id")?,
+            arg(args, "name")?,
+        )),
+        "delete_label_history" => done(label_runtime::delete_label_history(
+            h.clone(),
+            host.state(),
+            arg(args, "label")?,
+        )),
+
+        // Recordings.
+        "delete_model_dataset" => done(model_lab::delete_model_dataset(
+            arg(args, "id")?,
+            h.clone(),
+            host.state(),
+        )),
+        "set_datasets_sealed" => done(model_lab::set_datasets_sealed(
+            arg(args, "ids")?,
+            arg(args, "sealed")?,
+            h.clone(),
+            host.state(),
+        )),
+        "set_datasets_group" => done(model_lab::set_datasets_group(
+            arg(args, "ids")?,
+            arg(args, "group")?,
+            h.clone(),
+            host.state(),
+        )),
+        "set_dataset_name" => done(model_lab::set_dataset_name(
+            arg(args, "id")?,
+            arg(args, "name")?,
+            h.clone(),
+            host.state(),
+        )),
+        "set_dataset_review" => done(model_lab::set_dataset_review(
+            arg(args, "id")?,
+            arg(args, "status")?,
+            arg(args, "note")?,
+            h.clone(),
+            host.state(),
+        )),
+        "get_group_settings" => done(group_settings::get_group_settings(h)),
+        "set_group_label_columns" => done(group_settings::set_group_label_columns(
+            arg(args, "group")?,
+            arg(args, "columns")?,
+            h.clone(),
+            host.state(),
+        )),
+        "remove_label_from_recording" => done(recording_bundle::remove_label_from_recording(
+            arg(args, "recordingId")?,
+            arg(args, "labelId")?,
+            h,
+        )),
+
+        "scan_export_copies" => done(block(export_copies::scan_export_copies(
+            arg(args, "folder")?,
+            arg(args, "subfolders")?,
+            h,
+        ))),
+        "trash_export_copies" => done(block(export_copies::trash_export_copies(
+            arg(args, "folder")?,
+            arg(args, "paths")?,
+            arg(args, "subfolders")?,
+            h,
+        ))),
 
         other => Err(format!(
             "the command {other} is not ported to the GPUI app yet"

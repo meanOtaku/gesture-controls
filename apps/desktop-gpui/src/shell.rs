@@ -506,15 +506,14 @@ impl Shell {
         if let Some(path) = shell_settings_path(&self.host) {
             // Remembering is a convenience; everything still works without it.
             let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-            let _ = std::fs::write(
-                path,
-                json!({
-                    "navLabOpen": self.lab_open,
-                    "nervTelemetryCollapsed": self.telemetry_collapsed,
-                    "appCrt": if self.crt { "on" } else { "off" },
-                })
-                .to_string(),
-            );
+            let mut saved: Value = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_else(|| json!({}));
+            saved["navLabOpen"] = json!(self.lab_open);
+            saved["nervTelemetryCollapsed"] = json!(self.telemetry_collapsed);
+            saved["appCrt"] = json!(if self.crt { "on" } else { "off" });
+            let _ = std::fs::write(path, saved.to_string());
         }
     }
 
@@ -631,6 +630,12 @@ impl Shell {
         cx.notify();
     }
 
+    fn on_key_up(&mut self, event: &gpui::KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Drone {
+            crate::pages::drone::key_up(self, event.keystroke.key.as_str(), cx);
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
@@ -691,6 +696,48 @@ impl Shell {
         if self.shortcuts_open && key == "escape" {
             self.shortcuts_open = false;
             cx.notify();
+            return;
+        }
+        // Esc hides the knob and lands the drone, from anywhere (App.tsx `handleKeyboard`): landing is the one way of
+        // stopping the motors proven on the drone.
+        if key == "escape" {
+            self.invoke("hide_overlay", json!({}), cx, |_, _, _| {});
+            self.invoke("drone_land", json!({}), cx, |_, _, _| {});
+            return;
+        }
+        // While the knob shows, the arrows and +/- change the volume, one request at a time.
+        let delta = match (key, keystroke.key_char.as_deref()) {
+            ("up" | "right", _) | (_, Some("+")) => Some(5.0),
+            ("down" | "left", _) | (_, Some("-")) => Some(-5.0),
+            _ => None,
+        };
+        if let Some(delta) = delta
+            && !typing
+            && !command_key
+            && self.overlay.is_some()
+        {
+            if !self.pending.contains("volume") {
+                self.pending.insert("volume".into());
+                self.invoke(
+                    "adjust_system_volume",
+                    json!({ "delta": delta }),
+                    cx,
+                    |shell, result, cx| {
+                        shell.pending.remove("volume");
+                        if let Err(error) = result {
+                            shell.toast(
+                                ToastKind::Error,
+                                "Volume control failed",
+                                Some(error.into()),
+                                cx,
+                            );
+                        }
+                    },
+                );
+            }
+            return;
+        }
+        if !typing && self.page == Page::Drone && crate::pages::drone::key_down(self, key, cx) {
             return;
         }
         if command_key && let Some(page) = nav::page_for_key(key) {
@@ -1025,6 +1072,53 @@ impl Shell {
         stack
     }
 
+    /// Asks for a folder with the system's dialog, then `then` with it (`None` when cancelled).
+    pub fn pick_folder(
+        &mut self,
+        prompt: &str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Shell, Option<PathBuf>, &mut Context<Shell>) + 'static,
+    ) {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt.to_string().into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = chosen
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|mut paths| paths.pop());
+            this.update(cx, |shell, cx| {
+                then(shell, folder, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The folder recordings are exported to, remembered as the React app's `exportFolderStore` does.
+    pub fn export_folder(&self) -> Option<String> {
+        let path = shell_settings_path(&self.host)?;
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        saved["exportFolder"].as_str().map(str::to_string)
+    }
+
+    pub fn set_export_folder(&self, folder: &str) {
+        if let Some(path) = shell_settings_path(&self.host) {
+            let mut saved: Value = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_else(|| json!({}));
+            saved["exportFolder"] = json!(folder);
+            let _ = std::fs::write(path, saved.to_string());
+        }
+    }
+
     /// A text field owned by a page, made once.
     pub fn new_input(
         placeholder: &str,
@@ -1077,6 +1171,7 @@ impl Render for Shell {
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_key_up(cx.listener(Self::on_key_up))
             .size_full()
             .relative()
             .flex()

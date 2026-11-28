@@ -549,6 +549,33 @@ pub fn checkbox(
         .when(checked, |this| this.child("✓"))
 }
 
+/// A radio button: a green-framed circle, filled when chosen.
+pub fn radio(
+    id: impl Into<ElementId>,
+    chosen: bool,
+    enabled: bool,
+    handler: Handler,
+) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .flex_none()
+        .size(px(16.))
+        .rounded_full()
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center();
+    if !enabled {
+        return base.border_dashed().border_color(alpha(NERV.orange, 0.45));
+    }
+    base.border_color(NERV.green)
+        .cursor_pointer()
+        .on_click(handler)
+        .when(chosen, |this| {
+            this.child(div().size(px(8.)).rounded_full().bg(NERV.green))
+        })
+}
+
 /// A row of segments, one chosen: the chosen one orange.
 pub fn segmented(
     id: impl Into<SharedString>,
