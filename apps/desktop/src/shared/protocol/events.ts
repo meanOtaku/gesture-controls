@@ -229,7 +229,7 @@ export const HEAD_TRACKER_DIAGNOSTIC_EVENT = "head-tracker-diagnostic";
 
 /**
  * Mirrors `HeadTrackerDiagnosticPayload` in
- * `apps/desktop/src-tauri/src/head_pose.rs`. Native-provider-only statuses
+ * `crates/desktop-core/src/head_pose.rs`. Native-provider-only statuses
  * with no session-event equivalent (scanning, permission denied, device not
  * found/verified, feature write failure, generic error). `null` over
  * `HEAD_TRACKER_DIAGNOSTIC_EVENT` means no active diagnostic.
@@ -333,7 +333,7 @@ export const WATCH_ORIENTATION_BATCH_EVENT = "watch-orientation-batch";
 
 /**
  * Runtime-configurable settings, persisted by the desktop as JSON. Mirrors
- * `AppSettings` in `apps/desktop/src-tauri/src/settings.rs` field-for-field
+ * `AppSettings` in `crates/desktop-core/src/settings.rs` field-for-field
  * (camelCase). Fetched via `get_settings`, changed via `update_settings`/
  * `reset_settings`, and pushed live on `SETTINGS_UPDATED_EVENT`.
  */

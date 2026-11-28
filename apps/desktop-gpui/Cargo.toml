@@ -3,7 +3,7 @@ name = "spatial-gesture-gpui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Spike: the desktop app on native GPUI instead of Tauri + React (branch gpui-port)."
+description = "The desktop app on native GPUI, over the same backend as the Tauri app (branch gpui-port)."
 
 [[bin]]
 name = "spatial-gesture-gpui"
@@ -13,11 +13,13 @@ path = "src/main.rs"
 # `runtime_shaders`: compile the Metal shaders at start-up, so a build needs no full Xcode (only its `metal` tool
 # would otherwise be needed). Release builds may switch it off once Xcode is a build requirement.
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+desktop-core = { path = "../../crates/desktop-core" }
+serde_json.workspace = true
+serde.workspace = true
+chrono.workspace = true
 watch-bridge = { path = "../../crates/watch-bridge" }
-spatial-protocol = { path = "../../crates/protocol" }
-tokio.workspace = true
+model-lab-core = { path = "../../crates/model-lab-core" }
 tracing.workspace = true
-tracing-subscriber.workspace = true
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]

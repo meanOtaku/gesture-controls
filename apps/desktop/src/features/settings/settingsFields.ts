@@ -1,7 +1,7 @@
 import { CONTROLLABLE_SENSORS, type AppSettings } from "../../shared/protocol/events";
 import type { NumberSpec } from "../../shared/forms/numberField";
 
-/** Mirrors `AppSettings::default()` in `apps/desktop/src-tauri/src/settings.rs`, used until the real settings load and as each field's default. */
+/** Mirrors `AppSettings::default()` in `crates/desktop-core/src/settings.rs`, used until the real settings load and as each field's default. */
 export const DEFAULT_SETTINGS: AppSettings = {
   headphonesEnabled: true,
   headphonesRateHz: 60,

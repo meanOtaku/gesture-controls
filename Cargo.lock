@@ -1789,6 +1789,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-core"
+version = "0.3.0"
+dependencies = [
+ "automation",
+ "chrono",
+ "drone-link",
+ "head-tracking",
+ "interaction-engine",
+ "label-inference",
+ "libc",
+ "model-lab-core",
+ "native-head-tracking",
+ "objc2",
+ "objc2-foundation",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "spatial-protocol",
+ "system-control",
+ "tauri",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "volume-control",
+ "watch-bridge",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6954,48 +6984,31 @@ dependencies = [
 name = "spatial-gesture-desktop"
 version = "0.3.0"
 dependencies = [
- "automation",
- "chrono",
- "drone-link",
- "head-tracking",
- "interaction-engine",
- "label-inference",
- "libc",
- "model-lab-core",
- "native-head-tracking",
+ "desktop-core",
  "objc2",
  "objc2-foundation",
- "serde",
- "serde_json",
- "sha2 0.11.0",
- "spatial-protocol",
- "system-control",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
  "tauri-plugin-global-shortcut",
- "tempfile",
- "tokio",
  "tracing",
- "tracing-subscriber",
- "uuid",
- "volume-control",
- "watch-bridge",
 ]
 
 [[package]]
 name = "spatial-gesture-gpui"
 version = "0.3.0"
 dependencies = [
+ "chrono",
+ "desktop-core",
  "gpui",
+ "model-lab-core",
  "objc2",
  "objc2-foundation",
  "raw-window-handle",
- "spatial-protocol",
- "tokio",
+ "serde",
+ "serde_json",
  "tracing",
- "tracing-subscriber",
  "watch-bridge",
 ]
 

@@ -5,7 +5,9 @@ import test from "node:test";
 const configUrl = new URL("../apps/desktop/src-tauri/tauri.conf.json", import.meta.url);
 const cargoUrl = new URL("../apps/desktop/src-tauri/Cargo.toml", import.meta.url);
 const libSourceUrl = new URL("../apps/desktop/src-tauri/src/lib.rs", import.meta.url);
-const overlaySourceUrl = new URL("../apps/desktop/src-tauri/src/overlay.rs", import.meta.url);
+// The backend lives in `crates/desktop-core`, shared with the GPUI app; `lib.rs` is the Tauri shell around it.
+const overlaySourceUrl = new URL("../crates/desktop-core/src/overlay.rs", import.meta.url);
+const lifecycleSourceUrl = new URL("../crates/desktop-core/src/lifecycle.rs", import.meta.url);
 
 // Extracts a fn's full body by brace-counting rather than matching a specific
 // line-ending/indentation shape, so the assertions survive reformatting and
@@ -78,7 +80,10 @@ test("commits refreshed show state only after fallible window operations succeed
 });
 
 test("every way out of the app releases the watch transports before exiting", async () => {
-  const libSource = await readFile(libSourceUrl, "utf8");
+  const [libSource, lifecycleSource] = await Promise.all([
+    readFile(libSourceUrl, "utf8"),
+    readFile(lifecycleSourceUrl, "utf8"),
+  ]);
 
   // Closing the main window defers to the shared graceful exit instead of ending the process.
   assert.match(
@@ -88,12 +93,12 @@ test("every way out of the app releases the watch transports before exiting", as
   );
   // The graceful exit stops both transports (disconnecting Bluetooth) and only then exits.
   assert.match(
-    libSource,
+    lifecycleSource,
     /fn exit_gracefully[\s\S]*WatchBridgeServer[\s\S]*server\.stop_ble\(\)\.await[\s\S]*server\.stop\(\)\.await[\s\S]*handle\.exit\(0\)/,
     "the graceful exit must stop the watch bridge before terminating Tauri",
   );
   // Terminal and launcher signals take the same path, and so does Cmd+Q.
-  assert.match(libSource, /TerminationSignals::register\(\)[\s\S]*exit_gracefully\(/);
+  assert.match(lifecycleSource, /TerminationSignals::register\(\)[\s\S]*exit_gracefully\(/);
   assert.match(
     libSource,
     /RunEvent::ExitRequested[\s\S]*prevent_exit\(\)[\s\S]*exit_gracefully\(/,
@@ -102,12 +107,13 @@ test("every way out of the app releases the watch transports before exiting", as
 });
 
 test("wires keyboard adjustments and live refresh to the platform volume controller", async () => {
-  const [libSource, overlaySource] = await Promise.all([
+  const [libSource, lifecycleSource, overlaySource] = await Promise.all([
     readFile(libSourceUrl, "utf8"),
+    readFile(lifecycleSourceUrl, "utf8"),
     readFile(overlaySourceUrl, "utf8"),
   ]);
 
-  assert.match(libSource, /manage\(overlay::VolumeRuntime::default\(\)\)/);
+  assert.match(lifecycleSource, /manage\(overlay::VolumeRuntime::default\(\)\)/);
   assert.match(libSource, /overlay::adjust_system_volume/);
   assert.match(libSource, /overlay::refresh_system_volume/);
   assert.match(

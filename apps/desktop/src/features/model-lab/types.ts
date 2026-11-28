@@ -1,6 +1,6 @@
 /** What Model Lab knows about recorded sessions. The per-label model types are in `labelModels.ts`. */
 
-/** Mirrors `DatasetSummary` in src-tauri/src/model_lab.rs (serde camelCase). */
+/** Mirrors `DatasetSummary` in crates/desktop-core/src/model_lab.rs (serde camelCase). */
 export interface DatasetSummary {
   id: string;
   originalFilename: string;
@@ -118,7 +118,7 @@ export function datasetLabels(dataset: Pick<DatasetSummary, "label" | "labels">)
   return dataset.label ? [dataset.label] : []; // no labels yet: it is waiting on the Labelling page
 }
 
-/** Mirrors `DatasetLabel` in src-tauri/src/label_registry.rs. */
+/** Mirrors `DatasetLabel` in crates/desktop-core/src/label_registry.rs. */
 export interface DatasetLabel {
   id: string;
   displayName: string;

@@ -1,52 +1,78 @@
-# GPUI spike (branch `gpui-port`)
+# Desktop app on GPUI (branch `gpui-port`)
 
-Step 1 of porting the desktop app from Tauri + React to native [GPUI](https://gpui.rs): prove the two riskiest parts,
-**windowing** and **drawing live 100 Hz telemetry**, before anything else is ported.
+The one-to-one port of the desktop app from Tauri + React to native [GPUI](https://gpui.rs), page by page, with the
+Tauri app kept working as the reference until this one matches it.
 
-It uses the same `watch-bridge` and `spatial-protocol` crates as the Tauri app, unchanged.
+## How it fits together
+
+```text
+crates/desktop-core      the whole backend: every runtime, command and store (moved out of src-tauri)
+  host.rs                Host: what the backend needs from an app (state, events, folders, main thread, windows)
+  lifecycle.rs           starting and stopping the backend, the same for both apps
+apps/desktop/src-tauri   Tauri shell: builds a Host from AppHandle, registers the 142 commands (`tauri` feature)
+apps/desktop-gpui        this app: builds a Host from GPUI, draws the pages
+```
+
+Both apps use the same identifier, so they read and write the same settings, recordings and models. **Run one at a
+time:** both own the watch link (Bluetooth and port 8766) and the same files.
 
 ## Run
-
-Close the Tauri app first: both bind the watch listener (port 8766) and the Bluetooth link.
 
 ```bash
 cargo run -p spatial-gesture-gpui
 ```
 
-```bash
-SPIKE_SOURCE=wifi cargo run -p spatial-gesture-gpui
-```
+Start it from a terminal app that may use Bluetooth (Terminal, or the Claude app's terminal pane). macOS ends a process
+that touches Bluetooth when the app responsible for it has no Bluetooth usage description.
+
+## What is ported
+
+| Part | State |
+|---|---|
+| Backend (`desktop-core`) | Shared with the Tauri app, unchanged in behaviour |
+| NERV theme | The default React look (`nerv-theme.css`): black panels in dim-orange frames with corner brackets, numbered module plates, double rules, hazard stripes, the technical grid and honeycomb, CRT scanlines (switchable), the bundled fonts |
+| Top bar | Caution mark, system name, the device triangles (head, watch, camera, drone), the seven-segment clock, the page plate |
+| Bottom bar and telemetry panel | Device states and pinch readiness; headphones, watch and drone readings and the event log (folds away, remembered) |
+| Sidebar | Numbered pages, groups, "Make a model" fold, the Off / Monitor / Live switch (Live asks first), the readiness light, "That was wrong" |
+| Command palette (⌘K), ⌘1–⌘9, ⌘,, `?` | Done |
+| Overview | Done: devices, setup checklist, trained models, making a model, gesture recipes with what they did just now |
+| Watch | Done, except the on-demand SpO₂ / ECG / BIA captures |
+| Headphones | Done: connection help, telemetry, calibration (capture, add and remove locations, threshold and dwell) |
+| Settings | Done, except the section index and the Neo-brutalism theme |
+| Gestures | Done |
+| Recipes | The list (switches, badges, conflicts, delete); the editor, pointer simulator and virtual devices are not ported |
+| Recorder, Recordings, Duplicates, Labelling, Labels, Gesture library, Model Lab, Drone | Not ported: each says so |
+
+Pages call the backend through `invoke.rs`, which takes the React app's command names and camelCase arguments and
+returns the same JSON, so a page reads what its React version read.
+
+## Fonts
+
+GPUI has no letter spacing and cannot squeeze text sideways, which the NERV theme uses everywhere. `assets/fonts` holds
+copies of the bundled fonts (`apps/desktop/public/fonts`, all SIL OFL) with both baked in, renamed "NERV …":
 
 ```bash
-SPIKE_SOURCE=demo cargo run -p spatial-gesture-gpui
+uv run --with fonttools --with brotli python tools/fonts.py ../desktop/public/fonts assets/fonts
+uv run --with fonttools python tools/derive.py assets/fonts
 ```
 
-`demo` makes up 100 Hz motion (a slow wander, a wrist roll, a jolt every 3 s), so no watch is needed.
+(`fonts.py` writes static TTF instances, `derive.py` the spaced and squeezed families; delete the intermediate
+`Oswald-*`, `JetBrainsMono-*`, `LeagueGothic-Regular` and `ShipporiMinchoB1-ExtraBold` files afterwards.)
 
-## What is in it
+## Differences from the Tauri app, for now
 
-| Tauri window (`tauri.conf.json`) | Here | Notes |
-|---|---|---|
-| `main` | `MainView`: link state, motion rate, UI fps, battery, yaw/pitch/roll, accelerometer and gyroscope charts (last 5 s) | Charts are painted paths (`chart.rs`), not a widget library |
-| `overlay` (320×320, transparent, on top, no focus) | `OverlayView`: a volume knob driven by wrist roll | `WindowKind::PopUp` + `WindowBackgroundAppearance::Transparent` |
-| `pointer` (40×40, transparent, on top, click-through) | `PointerView`: a dot that follows wrist yaw/pitch; "Recenter" sets the middle | Click-through and moving need `platform.rs` |
+- **No global Ctrl+Alt+M** to mark a miss: GPUI has no global-shortcut API. The sidebar's buttons and the palette work.
+- **The overlay places itself against the whole screen**, not the area left by the menu bar and the Dock.
+- **No radial gradients** in GPUI: the page's glows are stacked translucent bands.
+- **No animations** yet (page wipe, rolling numbers).
+- **macOS only** for the floating windows' click-through, level and moving (`platform.rs`).
 
-## Findings so far
+## Findings from the spike (step 0)
 
-- **GPUI 0.2.2 (crates.io) cannot move a window, hide one, or make one click-through.** `platform.rs` does the
-  first and last on macOS through the native `NSWindow` (`setFrameTopLeftPoint:`, `setIgnoresMouseEvents:`); showing
-  and hiding is done by opening and closing the window. Windows and Linux need their own versions (Wayland cannot
-  position windows at all without layer-shell).
-- **Moving a window from inside a render re-enters GPUI.** AppKit calls GPUI's `windowDidMove:` straight away, which
-  borrows the app state the render already holds ("RefCell already borrowed", every frame). The move is queued on the
-  main dispatch queue instead (`platform.rs`). Any future native-window shim has to do the same.
-- **Builds need no full Xcode.** `gpui`'s `runtime_shaders` feature compiles the Metal shaders at start-up; without it
-  the build needs Xcode's `metal` tool, which the Command Line Tools do not have.
-- **Measured (release, Apple Silicon, demo source, 2026-11-27):** all three windows up; overlay and pointer at window
-  level 101 (above other apps); the pointer moves with the wrist. 8.9 MB binary. About 24% CPU and 220 MB with the main
-  window alone, 30% and 250 MB with all three. The charts redraw every frame because 100 Hz data changes every frame;
-  thinning the paths to one point per pixel is the obvious next step.
-- **The watch bridge drops in as is.** It runs on its own Tokio runtime thread; the windows poll a shared buffer once a
-  frame (16 ms) and redraw only when it changed. No Tauri events, no JSON over IPC.
-- Not covered yet: Windows/Linux, the camera (MediaPipe), the widget set (`gpui-component`), the global shortcut, and
-  the file dialog.
+- GPUI 0.2.2 cannot move a window, make one click-through, or run a closure on the main thread from another thread.
+  `platform.rs` does all three on macOS through libdispatch and the native `NSWindow`.
+- Moving or re-levelling an NSWindow calls back into GPUI at once ("RefCell already borrowed" if done inside a render),
+  so `platform.rs` queues those on the main dispatch queue, to run after the frame.
+- `gpui`'s `runtime_shaders` feature compiles the Metal shaders at start-up, so a build needs only the Command Line
+  Tools, not full Xcode.
+- Release build with three windows and 100 Hz charts: 8.9 MB, about 30% CPU and 250 MB on Apple Silicon.

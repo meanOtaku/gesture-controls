@@ -1,624 +1,180 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+//! The Tauri shell around [`desktop_core`]: it builds the [`Host`] from Tauri's `AppHandle` and windows, registers the
+//! backend's commands with the webview, and owns the window and quit events. Everything else is the backend's.
 
-use spatial_protocol::{BUTTON_STATE_DOWN, STEM_PRIMARY_BUTTON_ID};
-use tauri::Manager;
-use tracing::{error, info, warn};
-use watch_bridge::{WatchBridgeServer, WatchEvent};
+use desktop_core::host::{Host, HostConfig, Monitor, Windows};
+use desktop_core::{lifecycle, miss_recorder};
+use tauri::{AppHandle, Emitter, Manager};
+use tracing::warn;
 
-mod actuators;
-mod automation;
-mod calibration;
-mod dataset_files;
-mod detector_events;
-#[cfg(debug_assertions)]
-mod dev_control;
-mod drone;
-mod export_copies;
-mod gesture_library;
-mod gesture_samples;
-mod group_settings;
-mod head_pose;
-mod keep_awake;
-mod label_registry;
-mod label_runtime;
-mod label_training;
-mod labelling;
-mod latest_write;
-mod miss_recorder;
-mod mistakes;
-mod model_lab;
-mod overlay;
-mod own_pointer;
-mod permissions;
-mod pointer_simulator;
-mod recording_bundle;
-mod recording_sequence;
-mod sealed_test;
-mod user_waiting;
-mod settings;
-mod watch;
-mod watch_power;
-
-const WATCH_WEBSOCKET_ADDRESS: SocketAddr =
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8766);
-const WATCH_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAIN_WINDOW: &str = "main";
-/// Upper bound on stopping both watch transports when the main window
-/// closes (each is internally bounded, but nothing bounded the pair).
-/// How long the watch transports get to disconnect before the app exits regardless. Shorter than
-/// the launcher's own grace period (5 s), so a closed `npm start` finishes the teardown before it
-/// would be killed.
-const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(4);
-
-/// A graceful exit has begun (the first caller of [`exit_gracefully`] wins).
-static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The watch transports have been released; from here the runtime may exit.
-static TORN_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Releases the watch transports (disconnecting Bluetooth, closing the listener), then exits.
-///
-/// Every way out goes through here: closing the window, Cmd+Q, and the signals a terminal or the
-/// launcher sends (Ctrl+C, SIGTERM, SIGHUP). Dying without it leaves the Bluetooth connection to
-/// the watch for the system to clean up eventually, and the watch can go on believing a desktop
-/// is attached (it stops advertising while one is) so the next launch cannot find it.
-fn exit_gracefully(handle: tauri::AppHandle, reason: &'static str) {
-    use std::sync::atomic::Ordering;
-    if EXITING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    info!(reason, "shutting down: releasing the watch transports");
-    tauri::async_runtime::spawn(async move {
-        // Closing the link lands an armed drone first, so this comes before anything else goes away.
-        let drone_link = handle.state::<drone::DroneRuntime>().shut_down();
-        let closing = tauri::async_runtime::spawn_blocking(move || drop(drone_link));
-        if tokio::time::timeout(TEARDOWN_TIMEOUT, closing)
-            .await
-            .is_err()
-        {
-            warn!(timeout = ?TEARDOWN_TIMEOUT, "closing the drone link timed out; exiting anyway");
-        }
-        if let Some(server) = handle.try_state::<Arc<WatchBridgeServer>>() {
-            // Both transports are torn down regardless of which one is selected, so neither a
-            // listener nor a GATT connection outlives the app. The whole teardown is bounded:
-            // a hung transport must not be able to keep a closed app's process alive.
-            let teardown = async {
-                if let Err(error) = server.stop_ble().await {
-                    warn!(%error, "failed to stop watch BLE transport during teardown");
-                }
-                if let Err(error) = server.stop().await {
-                    warn!(%error, "failed to stop watch bridge server during teardown");
-                }
-            };
-            if tokio::time::timeout(TEARDOWN_TIMEOUT, teardown)
-                .await
-                .is_err()
-            {
-                warn!(timeout = ?TEARDOWN_TIMEOUT, "watch transport teardown timed out; exiting anyway");
-            }
-        }
-        TORN_DOWN.store(true, Ordering::SeqCst);
-        handle.exit(0);
-    });
-}
-
-/// The signals that mean "stop": Ctrl+C, a terminate request from the launcher or a shell, and a
-/// hangup when the terminal goes away. Registered up front, so a signal that arrives before anyone
-/// is waiting is not lost.
-struct TerminationSignals {
-    #[cfg(unix)]
-    streams: [tokio::signal::unix::Signal; 3],
-}
-
-impl TerminationSignals {
-    /// `async` on purpose: tokio's signal registration needs a running reactor and panics
-    /// without one (as it did when this was called from the synchronous `setup` callback), so
-    /// the signature forces every caller into an async context.
-    async fn register() -> std::io::Result<Self> {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            Ok(Self {
-                streams: [
-                    signal(SignalKind::interrupt())?,
-                    signal(SignalKind::terminate())?,
-                    signal(SignalKind::hangup())?,
-                ],
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(Self {})
-        }
-    }
-
-    async fn wait(&mut self) {
-        #[cfg(unix)]
-        {
-            let [interrupt, terminate, hangup] = &mut self.streams;
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-                _ = hangup.recv() => {}
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
-    }
-}
-
-/// True when the watch event channel can never deliver again (every sender
-/// dropped), as opposed to `Lagged`, which only means some events were
-/// skipped.
-fn watch_events_closed(error: &tokio::sync::broadcast::error::RecvError) -> bool {
-    matches!(error, tokio::sync::broadcast::error::RecvError::Closed)
-}
-
-/// Where the desktop's log is kept, besides the terminal: `~/Library/Logs/<app id>/desktop.log` (`$HOME/.local/state` off
-/// macOS). The run before is kept as `desktop.previous.log`, so a restart (a rebuild in development) does not lose the log
-/// of what went wrong just before it.
-fn log_file_path() -> Option<std::path::PathBuf> {
-    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
-    let base = if cfg!(target_os = "macos") {
-        home.join("Library/Logs")
-    } else {
-        home.join(".local/state")
-    };
-    Some(
-        base.join("dev.meanotaku.spatial-gesture-control")
-            .join("desktop.log"),
-    )
-}
-
-/// The log goes to the terminal and to [`log_file_path`]: a watch link that dropped in a run started from an app icon,
-/// or from a terminal long closed, can still be read afterwards.
-fn init_logging() {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-    let file = log_file_path().and_then(|path| {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        let _ = std::fs::rename(&path, path.with_file_name("desktop.previous.log"));
-        std::fs::File::create(&path).ok()
-    });
-    let terminal = tracing_subscriber::fmt::layer()
-        .with_target(true)
-        .with_thread_ids(true);
-    let file = file.map(|file| {
-        tracing_subscriber::fmt::layer()
-            .with_ansi(false)
-            .with_target(true)
-            .with_writer(std::sync::Mutex::new(file))
-    });
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::filter::LevelFilter::INFO)
-        .with(terminal)
-        .with(file)
-        .try_init()
-        .ok();
-    // A panic is written to the log as well as the terminal, so one that left part of the app silent can be found later.
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        tracing::error!(target: "panic", "{info}\n{}", std::backtrace::Backtrace::force_capture());
-        previous(info);
-    }));
-}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    init_logging();
+    lifecycle::init_logging();
+    // One Tokio runtime for the process: Tauri's commands run on the backend's.
+    tauri::async_runtime::set(desktop_core::runtime::handle().clone());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .manage(automation::AutomationRuntime::default())
-        .manage(pointer_simulator::PointerSimulator::default())
-        .manage(drone::DroneRuntime::default())
-        .manage(label_runtime::LabelRuntimeHost::default())
-        .manage(label_training::LabelTrainingRuntime::default())
-        .manage(calibration::CalibrationRuntime::default())
-        .manage(overlay::OverlayRuntime::default())
-        .manage(overlay::VolumeRuntime::default())
-        .manage(watch::WatchRuntime::default())
-        .manage(watch_power::WatchPower::default())
-        .manage(model_lab::ModelLabRuntime::default())
-        .manage(miss_recorder::MissRecorder::default())
-        .manage(keep_awake::KeepAwake::default())
-        .manage(label_registry::LabelRegistryRuntime::default())
-        .manage(gesture_library::GestureLibraryRuntime::default())
-        .manage(gesture_samples::GestureSamplesRuntime::default())
-        .manage(recording_bundle::RawColumnCache::default())
         .invoke_handler(tauri::generate_handler![
-            calibration::get_calibration_state,
-            drone::get_drone_state,
-            drone::drone_frame,
-            drone::drone_calibrate_gyro,
-            drone::drone_heartbeat,
-            drone::drone_set_hold,
-            drone::drone_set_headless,
-            drone::drone_set_return,
-            drone::drone_reset_drift,
-            drone::drone_connect,
-            drone::drone_disconnect,
-            drone::drone_arm,
-            drone::drone_take_off,
-            drone::drone_land,
-            drone::drone_stop,
-            label_runtime::get_label_runtime_status,
-            miss_recorder::mark_miss,
-            permissions::get_permissions,
-            permissions::request_permission,
-            permissions::open_permission_settings,
-            permissions::reset_accessibility,
-            pointer_simulator::get_pointer_simulation,
-            pointer_simulator::set_pointer_simulation,
-            pointer_simulator::simulate_look,
-            pointer_simulator::simulate_labels,
-            model_lab::attach_miss_camera,
-            label_runtime::get_hand_steadiness,
-            label_runtime::get_label_readiness,
-            label_runtime::get_label_registry_usage,
-            label_runtime::list_training_history,
-            label_runtime::delete_label_history,
-            label_runtime::import_label_model,
-            label_runtime::list_label_models,
-            label_runtime::set_label_model_threshold,
-            label_runtime::combine_multi_gesture_copies,
-            label_runtime::inspect_label_model,
-            label_runtime::set_label_model_state,
-            label_runtime::activate_label_model,
-            label_runtime::delete_label_model,
-            label_runtime::rename_label_model,
-            label_runtime::set_label_model_live_override,
-            label_runtime::deactivate_label_model,
-            label_runtime::rollback_label_model,
-            label_runtime::set_label_runtime_mode,
-            label_runtime::start_shadow_model,
-            label_runtime::stop_shadow_model,
-            label_runtime::get_shadow_model,
-            label_training::plan_label_training,
-            label_training::list_training_start_points,
-            label_training::find_same_session_recordings,
-            label_training::check_label_trainer,
-            label_training::suggest_label_offset,
-            label_training::start_label_training,
-            label_training::cancel_label_training,
-            label_training::get_label_training_status,
-            automation::get_automation_state,
-            automation::report_camera_gestures,
-            automation::set_camera_armed,
-            automation::set_recipe_enabled,
-            automation::save_recipe,
-            automation::delete_recipe,
-            calibration::capture_calibration_target,
-            calibration::add_calibration_location,
-            calibration::remove_calibration_location,
-            calibration::update_calibration_config,
-            overlay::get_overlay_state,
-            overlay::hide_overlay,
-            overlay::adjust_system_volume,
-            overlay::refresh_system_volume,
-            watch::get_watch_status,
-            watch::get_watch_link_diagnostics,
-            watch::set_watch_theme,
-            watch::start_measurement,
-            watch::stop_measurement,
-            watch::set_sensor_enabled,
-            watch::buzz_watch,
-            watch_power::get_watch_power,
-            watch_power::start_watch_measurement,
-            watch_power::stop_watch_measurement,
-            watch_power::list_watch_measurements,
-            watch_power::delete_watch_measurement,
-            settings::get_settings,
-            settings::update_settings,
-            settings::reset_settings,
-            head_pose::get_head_tracker_provider,
-            model_lab::import_model_dataset,
-            model_lab::import_model_dataset_folder,
-            model_lab::export_dataset_folder,
-            export_copies::scan_export_copies,
-            export_copies::trash_export_copies,
-            labelling::open_labelling_recording,
-            labelling::open_labelling_recording_packed,
-            labelling::labelling_camera_evidence,
-            labelling::labelling_haptics,
-            labelling::save_labelling_version,
-            labelling::save_labelling_original,
-            labelling::export_labelling_recording,
-            labelling::labelling_model_replay,
-            model_lab::set_datasets_sealed,
-            model_lab::set_datasets_group,
-            group_settings::get_group_settings,
-            group_settings::set_group_label_columns,
-            model_lab::set_dataset_name,
-            model_lab::set_dataset_review,
-            sealed_test::test_model_on_sealed,
-            sealed_test::list_sealed_tests,
-            mistakes::model_mistakes,
-            mistakes::threshold_sweep,
-            mistakes::compare_models,
-            model_lab::convert_datasets_to_folders,
-            model_lab::list_model_datasets,
-            model_lab::delete_model_dataset,
-            recording_bundle::save_recording_bundle,
-            recording_bundle::import_recording_from_raw_csv,
-            recording_bundle::import_recording_from_folder,
-            recording_bundle::list_recording_bundles,
-            recording_bundle::load_recording_bundle,
-            recording_bundle::delete_recording_bundle,
-            recording_bundle::get_raw_recording_window,
-            recording_bundle::get_raw_recording_derivative_window,
-            recording_bundle::get_compact_observation_window,
-            recording_bundle::get_recording_quality_summary,
-            recording_bundle::set_interval_curation_status,
-            recording_bundle::get_recording_camera_evidence,
-            recording_bundle::add_recording_to_training_data,
-            recording_bundle::remove_label_from_recording,
-            recording_bundle::add_camera_proposed_intervals,
-            gesture_library::list_gesture_definitions,
-            gesture_library::save_gesture_definition,
-            gesture_library::delete_gesture_definition,
-            gesture_samples::list_gesture_samples,
-            gesture_samples::save_gesture_samples,
-            label_registry::list_model_labels,
-            label_registry::create_model_label,
-            label_registry::add_gesture_phases,
-            label_registry::update_model_label,
-            label_registry::set_model_label_archived,
-            label_registry::save_label_archive_log,
-            label_registry::delete_model_label,
-            watch::get_watch_transport_status,
-            watch::set_watch_transport,
-            watch::rescan_watch_ble,
+            desktop_core::calibration::get_calibration_state,
+            desktop_core::drone::get_drone_state,
+            desktop_core::drone::drone_frame,
+            desktop_core::drone::drone_calibrate_gyro,
+            desktop_core::drone::drone_heartbeat,
+            desktop_core::drone::drone_set_hold,
+            desktop_core::drone::drone_set_headless,
+            desktop_core::drone::drone_set_return,
+            desktop_core::drone::drone_reset_drift,
+            desktop_core::drone::drone_connect,
+            desktop_core::drone::drone_disconnect,
+            desktop_core::drone::drone_arm,
+            desktop_core::drone::drone_take_off,
+            desktop_core::drone::drone_land,
+            desktop_core::drone::drone_stop,
+            desktop_core::label_runtime::get_label_runtime_status,
+            desktop_core::miss_recorder::mark_miss,
+            desktop_core::permissions::get_permissions,
+            desktop_core::permissions::request_permission,
+            desktop_core::permissions::open_permission_settings,
+            desktop_core::permissions::reset_accessibility,
+            desktop_core::pointer_simulator::get_pointer_simulation,
+            desktop_core::pointer_simulator::set_pointer_simulation,
+            desktop_core::pointer_simulator::simulate_look,
+            desktop_core::pointer_simulator::simulate_labels,
+            desktop_core::model_lab::attach_miss_camera,
+            desktop_core::label_runtime::get_hand_steadiness,
+            desktop_core::label_runtime::get_label_readiness,
+            desktop_core::label_runtime::get_label_registry_usage,
+            desktop_core::label_runtime::list_training_history,
+            desktop_core::label_runtime::delete_label_history,
+            desktop_core::label_runtime::import_label_model,
+            desktop_core::label_runtime::list_label_models,
+            desktop_core::label_runtime::set_label_model_threshold,
+            desktop_core::label_runtime::combine_multi_gesture_copies,
+            desktop_core::label_runtime::inspect_label_model,
+            desktop_core::label_runtime::set_label_model_state,
+            desktop_core::label_runtime::activate_label_model,
+            desktop_core::label_runtime::delete_label_model,
+            desktop_core::label_runtime::rename_label_model,
+            desktop_core::label_runtime::set_label_model_live_override,
+            desktop_core::label_runtime::deactivate_label_model,
+            desktop_core::label_runtime::rollback_label_model,
+            desktop_core::label_runtime::set_label_runtime_mode,
+            desktop_core::label_runtime::start_shadow_model,
+            desktop_core::label_runtime::stop_shadow_model,
+            desktop_core::label_runtime::get_shadow_model,
+            desktop_core::label_training::plan_label_training,
+            desktop_core::label_training::list_training_start_points,
+            desktop_core::label_training::find_same_session_recordings,
+            desktop_core::label_training::check_label_trainer,
+            desktop_core::label_training::suggest_label_offset,
+            desktop_core::label_training::start_label_training,
+            desktop_core::label_training::cancel_label_training,
+            desktop_core::label_training::get_label_training_status,
+            desktop_core::automation::get_automation_state,
+            desktop_core::automation::report_camera_gestures,
+            desktop_core::automation::set_camera_armed,
+            desktop_core::automation::set_recipe_enabled,
+            desktop_core::automation::save_recipe,
+            desktop_core::automation::delete_recipe,
+            desktop_core::calibration::capture_calibration_target,
+            desktop_core::calibration::add_calibration_location,
+            desktop_core::calibration::remove_calibration_location,
+            desktop_core::calibration::update_calibration_config,
+            desktop_core::overlay::get_overlay_state,
+            desktop_core::overlay::hide_overlay,
+            desktop_core::overlay::adjust_system_volume,
+            desktop_core::overlay::refresh_system_volume,
+            desktop_core::watch::get_watch_status,
+            desktop_core::watch::get_watch_link_diagnostics,
+            desktop_core::watch::set_watch_theme,
+            desktop_core::watch::start_measurement,
+            desktop_core::watch::stop_measurement,
+            desktop_core::watch::set_sensor_enabled,
+            desktop_core::watch::buzz_watch,
+            desktop_core::watch_power::get_watch_power,
+            desktop_core::watch_power::start_watch_measurement,
+            desktop_core::watch_power::stop_watch_measurement,
+            desktop_core::watch_power::list_watch_measurements,
+            desktop_core::watch_power::delete_watch_measurement,
+            desktop_core::settings::get_settings,
+            desktop_core::settings::update_settings,
+            desktop_core::settings::reset_settings,
+            desktop_core::head_pose::get_head_tracker_provider,
+            desktop_core::model_lab::import_model_dataset,
+            desktop_core::model_lab::import_model_dataset_folder,
+            desktop_core::model_lab::export_dataset_folder,
+            desktop_core::export_copies::scan_export_copies,
+            desktop_core::export_copies::trash_export_copies,
+            desktop_core::labelling::open_labelling_recording,
+            desktop_core::labelling::open_labelling_recording_packed,
+            desktop_core::labelling::labelling_camera_evidence,
+            desktop_core::labelling::labelling_haptics,
+            desktop_core::labelling::save_labelling_version,
+            desktop_core::labelling::save_labelling_original,
+            desktop_core::labelling::export_labelling_recording,
+            desktop_core::labelling::labelling_model_replay,
+            desktop_core::model_lab::set_datasets_sealed,
+            desktop_core::model_lab::set_datasets_group,
+            desktop_core::group_settings::get_group_settings,
+            desktop_core::group_settings::set_group_label_columns,
+            desktop_core::model_lab::set_dataset_name,
+            desktop_core::model_lab::set_dataset_review,
+            desktop_core::sealed_test::test_model_on_sealed,
+            desktop_core::sealed_test::list_sealed_tests,
+            desktop_core::mistakes::model_mistakes,
+            desktop_core::mistakes::threshold_sweep,
+            desktop_core::mistakes::compare_models,
+            desktop_core::model_lab::convert_datasets_to_folders,
+            desktop_core::model_lab::list_model_datasets,
+            desktop_core::model_lab::delete_model_dataset,
+            desktop_core::recording_bundle::save_recording_bundle,
+            desktop_core::recording_bundle::import_recording_from_raw_csv,
+            desktop_core::recording_bundle::import_recording_from_folder,
+            desktop_core::recording_bundle::list_recording_bundles,
+            desktop_core::recording_bundle::load_recording_bundle,
+            desktop_core::recording_bundle::delete_recording_bundle,
+            desktop_core::recording_bundle::get_raw_recording_window,
+            desktop_core::recording_bundle::get_raw_recording_derivative_window,
+            desktop_core::recording_bundle::get_compact_observation_window,
+            desktop_core::recording_bundle::get_recording_quality_summary,
+            desktop_core::recording_bundle::set_interval_curation_status,
+            desktop_core::recording_bundle::get_recording_camera_evidence,
+            desktop_core::recording_bundle::add_recording_to_training_data,
+            desktop_core::recording_bundle::remove_label_from_recording,
+            desktop_core::recording_bundle::add_camera_proposed_intervals,
+            desktop_core::gesture_library::list_gesture_definitions,
+            desktop_core::gesture_library::save_gesture_definition,
+            desktop_core::gesture_library::delete_gesture_definition,
+            desktop_core::gesture_samples::list_gesture_samples,
+            desktop_core::gesture_samples::save_gesture_samples,
+            desktop_core::label_registry::list_model_labels,
+            desktop_core::label_registry::create_model_label,
+            desktop_core::label_registry::add_gesture_phases,
+            desktop_core::label_registry::update_model_label,
+            desktop_core::label_registry::set_model_label_archived,
+            desktop_core::label_registry::save_label_archive_log,
+            desktop_core::label_registry::delete_model_label,
+            desktop_core::watch::get_watch_transport_status,
+            desktop_core::watch::set_watch_transport,
+            desktop_core::watch::rescan_watch_ble,
         ])
         .on_window_event(|window, event| {
             if window.label() == MAIN_WINDOW
                 && let tauri::WindowEvent::CloseRequested { api, .. } = event
             {
                 api.prevent_close();
-                exit_gracefully(window.app_handle().clone(), "window closed");
+                lifecycle::exit_gracefully(host(window.app_handle()), "window closed");
             }
         })
         .setup(|app| {
-            let handle = app.handle().clone();
-            app.manage(settings::SettingsRuntime::load(&handle));
-            handle.state::<calibration::CalibrationRuntime>().load(&handle);
-            handle.state::<automation::AutomationRuntime>().load(&handle);
-            handle.state::<label_runtime::LabelRuntimeHost>().load(&handle);
-            if let Ok(settings) = handle.state::<settings::SettingsRuntime>().get() {
-                handle
-                    .state::<label_runtime::LabelRuntimeHost>()
-                    .set_steadiness_gate(settings.steady_starts_only);
-                handle
-                    .state::<label_runtime::LabelRuntimeHost>()
-                    .set_motion_warning(settings.readiness_motion.into());
-            }
-            label_registry::prune_legacy_builtins(&handle);
-            // Core Audio and DisplayServices each take seconds on their first call in a process; take that now, off
-            // the main thread, rather than on the first gesture.
-            let _ = std::thread::Builder::new()
-                .name("prepare-controls".to_string())
-                .spawn(|| {
-                    volume_control::prepare_volume();
-                    system_control::prepare_brightness();
-                });
-            label_runtime::spawn_timer(handle.clone());
-            miss_recorder::register_shortcut(&handle);
-            automation::AutomationRuntime::spawn_front_app_watcher(handle.clone());
-            overlay::prepare_window(&handle).map_err(std::io::Error::other)?;
-            #[cfg(debug_assertions)]
-            dev_control::spawn(handle.clone());
-            if let Err(error) = own_pointer::prepare_window(&handle) {
-                tracing::warn!(%error, "the app's own pointer is unavailable");
-            }
-            head_pose::spawn(handle.clone());
-            // Read the recordings for training in the background, so Model Lab's first plan does not wait on it.
-            label_training::warm_caches(&handle);
-            drone::spawn_auto_connect(handle.clone());
-
-            // `npm start` asks where to send its "please quit" first, so it can wait for the
-            // watch to be disconnected before tearing the rest of the process tree down.
-            if let Some(path) = std::env::var_os("SPATIAL_APP_PID_FILE")
-                && let Err(error) = std::fs::write(&path, std::process::id().to_string())
-            {
-                warn!(%error, "could not write the app's pid file");
-            }
-
-            // Ctrl+C / SIGTERM / SIGHUP take the same graceful path as closing the window.
-            let signal_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                match TerminationSignals::register().await {
-                    Ok(mut signals) => {
-                        signals.wait().await;
-                        exit_gracefully(signal_handle, "termination signal");
-                    }
-                    Err(error) => warn!(%error, "could not install the termination signal handlers"),
-                }
-            });
-
-            let watch_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let server = match WatchBridgeServer::bind(
-                    WATCH_WEBSOCKET_ADDRESS,
-                    WATCH_HEARTBEAT_TIMEOUT,
-                )
-                .await
-                {
-                    Ok(server) => server,
-                    Err(error) => {
-                        error!(%error, address = %WATCH_WEBSOCKET_ADDRESS, "watch WebSocket listener failed to bind");
-                        return;
-                    }
-                };
-
-                let mut events = server.subscribe();
-                let server = Arc::new(server);
-                watch_handle.manage(Arc::clone(&server));
-                watch::apply_pending_theme(&server);
-                watch::spawn_link_diagnostics_emitter(watch_handle.clone(), Arc::clone(&server));
-
-                // Start only the transport the user selected; a fresh install
-                // (and any settings.json predating the field) selects
-                // Bluetooth. A failure is surfaced through the transport's own
-                // status, never by quietly starting the other one.
-                let transport = watch_handle
-                    .state::<settings::SettingsRuntime>()
-                    .get()
-                    .map(|settings| settings.watch_transport)
-                    .unwrap_or_default();
-                if let Err(error) = settings::apply_watch_transport(&watch_handle, transport).await {
-                    error!(%error, ?transport, "watch transport failed to start");
-                }
-                info!(?transport, "watch bridge started");
-
-                let runtime = watch_handle.state::<watch::WatchRuntime>();
-                // While watch data flows the Mac must not idle-sleep: sleep switches Bluetooth off and drops the watch.
-                let awake_handle = watch_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let mut ticker = tokio::time::interval(keep_awake::TICK_INTERVAL);
-                    loop {
-                        ticker.tick().await;
-                        awake_handle.state::<keep_awake::KeepAwake>().tick();
-                    }
-                });
-                let keep_awake = watch_handle.state::<keep_awake::KeepAwake>();
-                // The watch repeats its wear state every few seconds; only a change is worth a log line.
-                let mut last_worn: Option<bool> = None;
-                loop {
-                    match events.recv().await {
-                        Ok(event) => {
-                            match &event {
-                                WatchEvent::Connected => {
-                                    miss_recorder::note(&watch_handle, "watch", "connected");
-                                    if let (Ok(settings), Some(server)) = (
-                                        watch_handle.state::<settings::SettingsRuntime>().get(),
-                                        watch_handle.try_state::<Arc<WatchBridgeServer>>(),
-                                    ) {
-                                        settings::apply_watch_settings(&server, &settings);
-                                    }
-                                }
-                                WatchEvent::Button(sample) if sample.button == STEM_PRIMARY_BUTTON_ID => {
-                                    miss_recorder::note(
-                                        &watch_handle,
-                                        "button",
-                                        if sample.state == BUTTON_STATE_DOWN { "down" } else { "up" },
-                                    );
-                                    watch_handle
-                                        .state::<automation::AutomationRuntime>()
-                                        .set_stem(&watch_handle, sample.state == BUTTON_STATE_DOWN);
-                                    watch_handle
-                                        .state::<drone::DroneRuntime>()
-                                        .set_button(sample.state == BUTTON_STATE_DOWN);
-                                }
-                                WatchEvent::Disconnected => {
-                                    miss_recorder::note(&watch_handle, "watch", "disconnected");
-                                    last_worn = None;
-                                    keep_awake.release();
-                                    watch_handle.state::<drone::DroneRuntime>().watch_lost();
-                                    watch_handle
-                                        .state::<automation::AutomationRuntime>()
-                                        .watch_lost(&watch_handle);
-                                    watch_handle
-                                        .state::<label_runtime::LabelRuntimeHost>()
-                                        .watch_lost(&watch_handle);
-                                }
-                                WatchEvent::Orientation(sample) => {
-                                    keep_awake.note_data();
-                                    watch_handle
-                                        .state::<miss_recorder::MissRecorder>()
-                                        .observe_orientation(sample);
-                                    watch_handle
-                                        .state::<drone::DroneRuntime>()
-                                        .observe_orientation(sample);
-                                    watch_handle
-                                        .state::<automation::AutomationRuntime>()
-                                        .observe_orientation(&watch_handle, sample);
-                                    watch_handle
-                                        .state::<label_runtime::LabelRuntimeHost>()
-                                        .observe_orientation(&watch_handle, sample);
-                                }
-                                WatchEvent::Ppg(sample) => {
-                                    keep_awake.note_data();
-                                    watch_handle
-                                        .state::<miss_recorder::MissRecorder>()
-                                        .observe_ppg(sample);
-                                    watch_handle
-                                        .state::<label_runtime::LabelRuntimeHost>()
-                                        .observe_ppg(&watch_handle, sample);
-                                }
-                                WatchEvent::InvalidMessage { reason } => {
-                                    warn!(reason = %reason, "rejecting malformed or out-of-order watch message");
-                                    miss_recorder::note(&watch_handle, "watch", format!("bad message: {reason}"));
-                                    watch_handle
-                                        .state::<label_runtime::LabelRuntimeHost>()
-                                        .fail(&watch_handle, "a malformed or out-of-order watch message");
-                                    watch_handle.state::<drone::DroneRuntime>().release();
-                                    watch_handle.state::<automation::AutomationRuntime>().cancel(&watch_handle);
-                                }
-                                WatchEvent::OutOfOrderMessage { sequence, previous } => {
-                                    // A late or repeated message was ignored; the streams are intact. End any grab, as
-                                    // refused input always does, but keep the models' buffered telemetry, so they do
-                                    // not go blind for a whole window.
-                                    warn!(sequence, previous, "ignoring an out-of-order watch message; ending any interaction");
-                                    miss_recorder::note(&watch_handle, "watch", format!("out-of-order message {sequence} after {previous}"));
-                                    watch_handle
-                                        .state::<label_runtime::LabelRuntimeHost>()
-                                        .release_all(&watch_handle, "an out-of-order watch message");
-                                    watch_handle.state::<drone::DroneRuntime>().release();
-                                    watch_handle.state::<automation::AutomationRuntime>().cancel(&watch_handle);
-                                }
-                                WatchEvent::WearStateUpdated(sample) if sample.worn => {
-                                    if last_worn.replace(true) != Some(true) {
-                                        info!("watch on the wrist");
-                                        miss_recorder::note(&watch_handle, "watch", "worn");
-                                    }
-                                    watch_handle
-                                        .state::<label_runtime::LabelRuntimeHost>()
-                                        .set_worn(&watch_handle, true);
-                                }
-                                WatchEvent::WearStateUpdated(sample) if !sample.worn => {
-                                    // Off the wrist the watch stops streaming on purpose; a held
-                                    // grab must not outlive the data that was driving it, and the
-                                    // gesture models must not score a watch lying on a table.
-                                    if last_worn.replace(false) != Some(false) {
-                                        info!("watch taken off the wrist; releasing any interaction");
-                                        miss_recorder::note(&watch_handle, "watch", "off the wrist");
-                                    }
-                                    watch_handle
-                                        .state::<label_runtime::LabelRuntimeHost>()
-                                        .set_worn(&watch_handle, false);
-                                    watch_handle.state::<automation::AutomationRuntime>().cancel(&watch_handle);
-                                }
-                                WatchEvent::PpgStatusUpdated(sample)
-                                    if sample.state == "unavailable" || sample.state == "error" =>
-                                {
-                                    warn!(state = %sample.state, "watch PPG sensor became unavailable; forcing release");
-                                    watch_handle.state::<automation::AutomationRuntime>().cancel(&watch_handle);
-                                }
-                                _ => {}
-                            }
-                            if let Err(error) = runtime.apply(&watch_handle, event) {
-                                warn!(%error, "failed to apply watch event");
-                            }
-                        }
-                        Err(error) => {
-                            warn!(%error, "watch event receiver lagged or closed; failing closed");
-                            watch_handle.state::<drone::DroneRuntime>().release();
-                            watch_handle.state::<automation::AutomationRuntime>().cancel(&watch_handle);
-                            // `Lagged` is recoverable (events were dropped, the
-                            // stream continues); `Closed` is permanent, and
-                            // looping on it would spin force-releasing forever.
-                            if watch_events_closed(&error) {
-                                error!("watch event channel closed; stopping the watch event loop");
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
+            let host = tauri_host(app.handle()).map_err(std::io::Error::other)?;
+            app.manage(host.clone());
+            lifecycle::manage_runtimes(&host);
+            register_miss_shortcut(app.handle(), &host);
+            lifecycle::start(&host).map_err(std::io::Error::other)?;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -627,53 +183,272 @@ pub fn run() {
             // Cmd+Q and the app menu's Quit ask to exit without going through a window; hold
             // them until the transports are released, then let the exit through.
             if let tauri::RunEvent::ExitRequested { api, .. } = event
-                && !TORN_DOWN.load(std::sync::atomic::Ordering::SeqCst)
+                && !lifecycle::torn_down()
             {
                 api.prevent_exit();
-                exit_gracefully(handle.clone(), "quit requested");
+                lifecycle::exit_gracefully(host(handle), "quit requested");
             }
         });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::sync::broadcast::error::RecvError;
+/// The [`Host`] made in `setup`.
+fn host(app: &AppHandle) -> Host {
+    app.state::<Host>().inner().clone()
+}
 
-    /// Sends `signal` to this very process. Safe only once a handler for it is registered.
-    #[cfg(unix)]
-    fn raise(signal: &str) {
-        let status = std::process::Command::new("kill")
-            .args([format!("-{signal}"), std::process::id().to_string()])
-            .status()
-            .expect("kill is available");
-        assert!(status.success());
+fn tauri_host(app: &AppHandle) -> Result<Host, String> {
+    let paths = app.path();
+    let events = app.clone();
+    let main_thread = app.clone();
+    let exit = app.clone();
+    Ok(Host::new(HostConfig {
+        identifier: app.config().identifier.clone(),
+        app_data_dir: paths.app_data_dir().map_err(|error| error.to_string())?,
+        app_config_dir: paths.app_config_dir().map_err(|error| error.to_string())?,
+        events: Box::new(move |name, payload| {
+            events
+                .emit(name, payload)
+                .map_err(|error| error.to_string())
+        }),
+        main_thread: Box::new(move |run| {
+            main_thread
+                .run_on_main_thread(run)
+                .map_err(|error| error.to_string())
+        }),
+        windows: Box::new(TauriWindows(app.clone())),
+        exit: Box::new(move |code| exit.exit(code)),
+    }))
+}
+
+/// The key that marks a miss from any app: Ctrl+Alt+M (Control-Option-M on a Mac).
+fn register_miss_shortcut(app: &AppHandle, host: &Host) {
+    use tauri_plugin_global_shortcut::{
+        Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+    };
+
+    let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyM);
+    let host = host.clone();
+    let plugin = tauri_plugin_global_shortcut::Builder::new()
+        .with_handler(move |_, pressed, event| {
+            if pressed == &shortcut && event.state() == ShortcutState::Pressed {
+                miss_recorder::mark_from_shortcut(&host);
+            }
+        })
+        .build();
+    if let Err(error) = app.plugin(plugin) {
+        warn!(%error, "the key that marks a miss is unavailable");
+        return;
+    }
+    if let Err(error) = app.global_shortcut().register(shortcut) {
+        warn!(%error, "Ctrl+Alt+M could not be taken as the key that marks a miss");
+    }
+}
+
+/// The overlay and pointer windows declared in `tauri.conf.json`.
+struct TauriWindows(AppHandle);
+
+impl TauriWindows {
+    fn window(&self, label: &str) -> Result<tauri::WebviewWindow, String> {
+        self.0
+            .get_webview_window(label)
+            .ok_or_else(|| format!("the {label} window is not configured"))
+    }
+}
+
+fn monitor(monitor: tauri::Monitor) -> Monitor {
+    let work_area = monitor.work_area();
+    Monitor {
+        position: (monitor.position().x, monitor.position().y),
+        size: (monitor.size().width, monitor.size().height),
+        work_area_position: (work_area.position.x, work_area.position.y),
+        work_area_size: (work_area.size.width, work_area.size.height),
+        scale_factor: monitor.scale_factor(),
+    }
+}
+
+impl Windows for TauriWindows {
+    fn prepare_floating(&self, label: &str, above_everything: bool) -> Result<(), String> {
+        let window = self.window(label)?;
+        window
+            .set_focusable(false)
+            .map_err(|error| error.to_string())?;
+        window
+            .set_ignore_cursor_events(true)
+            .map_err(|error| error.to_string())?;
+        #[cfg(target_os = "macos")]
+        if above_everything {
+            return macos::above_everything(&window);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = above_everything;
+        window
+            .set_always_on_top(true)
+            .map_err(|error| error.to_string())
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_termination_signal_is_caught_rather_than_killing_the_process() {
-        // The point of the handler: SIGTERM from the launcher used to end the app on the spot,
-        // before the Bluetooth connection to the watch was released.
-        for signal in ["TERM", "INT", "HUP"] {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let mut signals = TerminationSignals::register().await.unwrap();
-                    raise(signal);
-                    tokio::time::timeout(Duration::from_secs(3), signals.wait())
-                        .await
-                        .unwrap_or_else(|_| panic!("SIG{signal} was not delivered to the handler"));
-                });
+    fn show(&self, label: &str) -> Result<(), String> {
+        self.window(label)?
+            .show()
+            .map_err(|error| error.to_string())
+    }
+
+    fn hide(&self, label: &str) -> Result<(), String> {
+        self.window(label)?
+            .hide()
+            .map_err(|error| error.to_string())
+    }
+
+    fn logical_size(&self, label: &str) -> Result<(f64, f64), String> {
+        let window = self.window(label)?;
+        let scale = window.scale_factor().map_err(|error| error.to_string())?;
+        let size = window
+            .outer_size()
+            .map_err(|error| error.to_string())?
+            .to_logical::<f64>(scale);
+        Ok((size.width, size.height))
+    }
+
+    fn monitor_near_main(&self, label: &str) -> Result<Option<Monitor>, String> {
+        let main = self
+            .0
+            .get_webview_window(MAIN_WINDOW)
+            .map(|main| main.current_monitor())
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten();
+        if main.is_some() {
+            return Ok(main.map(monitor));
+        }
+        let window = self.window(label)?;
+        Ok(window
+            .current_monitor()
+            .map_err(|error| error.to_string())?
+            .or(window
+                .primary_monitor()
+                .map_err(|error| error.to_string())?)
+            .map(monitor))
+    }
+
+    fn primary_monitor(&self) -> Result<Option<Monitor>, String> {
+        Ok(self
+            .0
+            .primary_monitor()
+            .map_err(|error| error.to_string())?
+            .map(monitor))
+    }
+
+    fn set_physical_position(&self, label: &str, x: i32, y: i32) -> Result<(), String> {
+        self.window(label)?
+            .set_position(tauri::PhysicalPosition::new(x, y))
+            .map_err(|error| error.to_string())
+    }
+
+    fn place(&self, label: &str, left: f64, top: f64, first: bool) -> Result<(), String> {
+        let window = self.window(label)?;
+        #[cfg(target_os = "macos")]
+        {
+            // AppKit counts up from the bottom of the main screen.
+            let screen = self.primary_monitor()?.ok_or("no primary screen")?;
+            let screen_height = screen.size.1 as f64 / screen.scale_factor;
+            let (_, height) = self.logical_size(label)?;
+            let bottom = screen_height - top - height;
+            self.0
+                .run_on_main_thread(move || macos::place(&window, left, bottom, first))
+                .map_err(|error| error.to_string())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            window
+                .set_position(tauri::LogicalPosition::new(left, top))
+                .map_err(|error| error.to_string())?;
+            if first {
+                window.show().map_err(|error| error.to_string())?;
+            }
+            Ok(())
         }
     }
 
-    /// R-M4-1: only `Closed` may end the watch event loop.
-    #[test]
-    fn only_a_closed_watch_event_channel_ends_the_loop() {
-        assert!(watch_events_closed(&RecvError::Closed));
-        assert!(!watch_events_closed(&RecvError::Lagged(3)));
+    fn put_away(&self, label: &str) -> Result<(), String> {
+        let window = self.window(label)?;
+        #[cfg(target_os = "macos")]
+        {
+            self.0
+                .run_on_main_thread(move || macos::put_away(&window))
+                .map_err(|error| error.to_string())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            window.hide().map_err(|error| error.to_string())
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+/// The app's own pointer, placed straight through AppKit: Tauri keeps a window at the floating level, below the menu
+/// bar and the Dock, which is how the dot first hid behind both.
+mod macos {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSPoint;
+    use tauri::WebviewWindow;
+    use tracing::warn;
+
+    /// NSScreenSaverWindowLevel: above the menu bar, the Dock, menus and full-screen apps.
+    const LEVEL: isize = 1000;
+    /// Can join all spaces (1), stationary (16), ignores cycling (64), full-screen auxiliary (256).
+    const BEHAVIOUR: usize = 1 | 16 | 64 | 256;
+    /// No title bar: a window with one is kept out from under the menu bar.
+    const BORDERLESS: usize = 0;
+
+    fn ns_window(window: &WebviewWindow) -> Option<&AnyObject> {
+        let pointer = window.ns_window().ok()?.cast::<AnyObject>();
+        // SAFETY: the NSWindow lives as long as the Tauri window it belongs to.
+        (!pointer.is_null()).then(|| unsafe { &*pointer })
+    }
+
+    /// On the main thread.
+    fn lift(ns_window: &AnyObject) {
+        // SAFETY: setters NSWindow understands, with the types they take, on the main thread.
+        unsafe {
+            let _: () = msg_send![ns_window, setStyleMask: BORDERLESS];
+            let _: () = msg_send![ns_window, setLevel: LEVEL];
+            let _: () = msg_send![ns_window, setCollectionBehavior: BEHAVIOUR];
+            let _: () = msg_send![ns_window, setHasShadow: false];
+            let _: () = msg_send![ns_window, setIgnoresMouseEvents: true];
+        }
+    }
+
+    pub fn above_everything(window: &WebviewWindow) -> Result<(), String> {
+        let ns_window = ns_window(window).ok_or("the pointer window has no native window")?;
+        lift(ns_window);
+        Ok(())
+    }
+
+    /// Puts the window's bottom left at (`left`, `bottom`) in AppKit's coordinates; on `first`, lifts it above
+    /// everything again and shows it without taking focus. On the main thread.
+    pub fn place(window: &WebviewWindow, left: f64, bottom: f64, first: bool) {
+        let Some(ns_window) = ns_window(window) else {
+            warn!("the app's own pointer has no native window");
+            return;
+        };
+        // SAFETY: as in `lift`.
+        unsafe {
+            if first {
+                lift(ns_window);
+            }
+            let _: () = msg_send![ns_window, setFrameOrigin: NSPoint::new(left, bottom)];
+            if first {
+                let _: () = msg_send![ns_window, orderFrontRegardless];
+            }
+        }
+    }
+
+    pub fn put_away(window: &WebviewWindow) {
+        if let Some(ns_window) = ns_window(window) {
+            // SAFETY: as in `lift`.
+            unsafe {
+                let _: () = msg_send![ns_window, orderOut: std::ptr::null::<AnyObject>()];
+            }
+        }
     }
 }

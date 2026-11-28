@@ -2,6 +2,7 @@
 members = [
   "apps/desktop/src-tauri",
   "apps/desktop-gpui",
+  "crates/desktop-core",
   "crates/protocol",
   "crates/system-control",
   "crates/automation",
