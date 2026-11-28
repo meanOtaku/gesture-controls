@@ -41,7 +41,13 @@ that touches Bluetooth when the app responsible for it has no Bluetooth usage de
 | Settings | Done, except the section index and the Neo-brutalism theme |
 | Gestures | Done |
 | Recipes | The list (switches, badges, conflicts, delete); the editor, pointer simulator and virtual devices are not ported |
-| Recorder, Recordings, Duplicates, Labelling, Labels, Gesture library, Model Lab, Drone | Not ported: each says so |
+| Drone | Done: live video with the drift marker, hold-to-steer buttons and arrow keys, the heartbeat, trim and flight options |
+| Recordings | Done, except finding one-session sets, converting older recordings and looking inside a session |
+| Duplicates | Done |
+| Labels | Done, with the archive / delete preview and the typed confirmation |
+| Gesture library | The list, rules and delete; everything with the camera waits for the camera port |
+| Recorder, Labelling, Model Lab | Not ported: each says so |
+| App-wide keys | Esc lands the drone and hides the knob; arrows and +/- change the volume while the knob shows |
 
 Pages call the backend through `invoke.rs`, which takes the React app's command names and camelCase arguments and
 returns the same JSON, so a page reads what its React version read.

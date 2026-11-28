@@ -1119,6 +1119,8 @@ impl Shell {
         saved["exportFolder"].as_str().map(str::to_string)
     }
 
+    /// For the Recorder's export, once ported.
+    #[allow(dead_code)]
     pub fn set_export_folder(&self, folder: &str) {
         if let Some(path) = shell_settings_path(&self.host) {
             let mut saved: Value = std::fs::read_to_string(&path)

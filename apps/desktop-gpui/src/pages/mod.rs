@@ -4,6 +4,7 @@
 pub mod datasets;
 pub mod drone;
 pub mod duplicates;
+pub mod gesture_library;
 pub mod gestures;
 pub mod headphones;
 pub mod labels;
@@ -46,6 +47,7 @@ pub struct PageStates {
     pub duplicates: duplicates::State,
     pub labels: labels::State,
     pub datasets: datasets::State,
+    pub gesture_library: gesture_library::State,
     /// The last event of the bus's log already taken in.
     pub seq: u64,
 }
@@ -64,6 +66,7 @@ impl PageStates {
             duplicates: duplicates::State::default(),
             labels: labels::State::new(window, cx),
             datasets: datasets::State::new(window, cx),
+            gesture_library: gesture_library::State::default(),
             seq: 0,
         }
     }
@@ -111,6 +114,7 @@ pub fn render(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -
         Page::Duplicates => duplicates::render(shell, window, cx),
         Page::Labels => labels::render(shell, window, cx),
         Page::Datasets => datasets::render(shell, window, cx),
+        Page::GestureLibrary => gesture_library::render(shell, window, cx),
         Page::Headphone => headphones::render(shell, window, cx),
         Page::Settings => settings::render(shell, window, cx),
         page => placeholder(page),
