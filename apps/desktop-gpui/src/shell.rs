@@ -119,6 +119,9 @@ struct Palette {
     selected: usize,
 }
 
+/// What choosing a dropdown option does.
+pub type SelectAction = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
+
 /// What a confirmed dialog does.
 pub type ConfirmAction = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
 
@@ -190,6 +193,8 @@ pub struct Shell {
     polled_at: Vec<Option<Instant>>,
     in_flight: HashSet<&'static str>,
     seeded: bool,
+    /// The dropdown open now, by id.
+    pub open_select: Option<SharedString>,
     _poll: Task<()>,
 }
 
@@ -247,6 +252,7 @@ impl Shell {
             polled_at: vec![None; POLLS.len()],
             in_flight: HashSet::new(),
             seeded: false,
+            open_select: None,
             _poll: poll,
         };
         let _ = cx;
@@ -652,6 +658,11 @@ impl Shell {
                 Some(Palette::default())
             };
             window.focus(&self.focus);
+            cx.notify();
+            return;
+        }
+        if self.open_select.is_some() && key == "escape" {
+            self.open_select = None;
             cx.notify();
             return;
         }
@@ -1117,6 +1128,115 @@ impl Shell {
             saved["exportFolder"] = json!(folder);
             let _ = std::fs::write(path, saved.to_string());
         }
+    }
+
+    /// A dropdown (`NervSelectMenu.tsx`): a square box with an orange arrow; open, a black list in an orange frame, the
+    /// chosen one green, the one under the pointer orange.
+    pub fn dropdown(
+        &self,
+        id: impl Into<SharedString>,
+        current: impl Into<SharedString>,
+        options: Vec<(SharedString, bool, SelectAction)>,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id: SharedString = id.into();
+        let current: SharedString = current.into();
+        let open = self.open_select.as_ref() == Some(&id);
+        let toggle_id = id.clone();
+        let mut trigger = div()
+            .id(SharedString::from(format!("{id}-trigger")))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .h(px(36.))
+            .min_w(px(160.))
+            .px(px(10.))
+            .border_1()
+            .font_family(font::MONO)
+            .text_size(px(13.));
+        trigger = if enabled {
+            trigger
+                .bg(NERV.bg)
+                .border_color(if open {
+                    NERV.orange.into()
+                } else {
+                    alpha(NERV.green, 0.6)
+                })
+                .text_color(NERV.green)
+                .cursor_pointer()
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.open_select = if shell.open_select.as_ref() == Some(&toggle_id) {
+                        None
+                    } else {
+                        Some(toggle_id.clone())
+                    };
+                    cx.notify();
+                }))
+        } else {
+            trigger
+                .bg(gpui::rgb(0x0b0b0b))
+                .border_dashed()
+                .border_color(alpha(NERV.orange, 0.45))
+                .text_color(NERV.muted)
+        };
+        trigger = trigger
+            .child(current)
+            .child(div().text_color(NERV.orange).child("▾"));
+        let mut root = div().relative().flex_none().child(trigger);
+        if open {
+            let mut list = div()
+                .id(SharedString::from(format!("{id}-list")))
+                .flex()
+                .flex_col()
+                .min_w(px(200.))
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .py(px(3.))
+                .bg(NERV.bg)
+                .border_1()
+                .border_color(NERV.orange)
+                .font_family(font::MONO)
+                .text_size(px(13.));
+            for (index, (text, chosen, action)) in options.into_iter().enumerate() {
+                let action = std::rc::Rc::new(action);
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("{id}-{index}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_h(px(30.))
+                        .px(px(10.))
+                        .text_color(if chosen { NERV.green } else { NERV.text })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(NERV.orange).text_color(NERV.bg))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.open_select = None;
+                            (action)(shell, cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .size(px(7.))
+                                .border_1()
+                                .border_color(gpui::rgb(0x888888))
+                                .when(chosen, |this| this.bg(NERV.green)),
+                        )
+                        .child(text),
+                );
+            }
+            root = root.child(
+                gpui::deferred(
+                    gpui::anchored()
+                        .snap_to_window()
+                        .child(div().pt(px(38.)).child(list)),
+                )
+                .with_priority(1),
+            );
+        }
+        root.into_any_element()
     }
 
     /// A text field owned by a page, made once.

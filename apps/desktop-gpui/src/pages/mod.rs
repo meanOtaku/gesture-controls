@@ -1,6 +1,7 @@
 //! The pages, each a port of its React page. A page renders from the shell's [`crate::data::Snapshot`] and its own
 //! state here, and calls commands through [`Shell::invoke`].
 
+pub mod datasets;
 pub mod drone;
 pub mod duplicates;
 pub mod gestures;
@@ -44,6 +45,7 @@ pub struct PageStates {
     pub drone: drone::State,
     pub duplicates: duplicates::State,
     pub labels: labels::State,
+    pub datasets: datasets::State,
     /// The last event of the bus's log already taken in.
     pub seq: u64,
 }
@@ -61,6 +63,7 @@ impl PageStates {
             drone: drone::State::default(),
             duplicates: duplicates::State::default(),
             labels: labels::State::new(window, cx),
+            datasets: datasets::State::new(window, cx),
             seq: 0,
         }
     }
@@ -107,6 +110,7 @@ pub fn render(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -
         Page::Drone => drone::render(shell, window, cx),
         Page::Duplicates => duplicates::render(shell, window, cx),
         Page::Labels => labels::render(shell, window, cx),
+        Page::Datasets => datasets::render(shell, window, cx),
         Page::Headphone => headphones::render(shell, window, cx),
         Page::Settings => settings::render(shell, window, cx),
         page => placeholder(page),

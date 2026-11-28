@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Context, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, PathBuilder, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, img, point, prelude::FluentBuilder, px,
+    ParentElement, PathBuilder, SharedString, Styled, Window, canvas, div, img, point,
+    prelude::FluentBuilder, px,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

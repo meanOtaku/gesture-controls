@@ -280,6 +280,17 @@ pub fn invoke(host: &Host, name: &str, args: &Value) -> Result<Value, String> {
         )),
 
         // Recordings.
+        "import_model_dataset" => done(model_lab::import_model_dataset(
+            arg(args, "filename")?,
+            arg(args, "csvContent")?,
+            h.clone(),
+            host.state(),
+        )),
+        "import_model_dataset_folder" => done(model_lab::import_model_dataset_folder(
+            arg(args, "path")?,
+            h.clone(),
+            host.state(),
+        )),
         "delete_model_dataset" => done(model_lab::delete_model_dataset(
             arg(args, "id")?,
             h.clone(),
