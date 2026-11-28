@@ -106,6 +106,18 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Replaces the text even while the field is being edited (a form opening on another value, a calibration).
+    pub fn replace(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.content == text {
+            return;
+        }
+        self.content = text.to_string().into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.marked_range = None;
+        cx.emit(InputEvent::Changed);
+        cx.notify();
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.content = "".into();
         self.selected_range = 0..0;

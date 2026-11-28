@@ -1,6 +1,7 @@
-//! Recipes (`RecipesPage.tsx`): the recipes with their switches, what holds each back (a conflict, a model or camera
-//! it waits for, a built-in gesture switched off), and deleting one. The editor, the pointer simulator and the virtual
-//! devices are still drawn by the Tauri app.
+//! Recipes (`RecipesPage.tsx`): the editor (a new recipe, the pinch volume knob and snap pointer set-ups, or a recipe's
+//! Edit button), the recipes with their switches, what holds each back (a conflict, a model or camera it waits for, a
+//! built-in gesture switched off), and deleting one. The pointer simulator and the virtual devices are still drawn by
+//! the Tauri app.
 
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div,
@@ -9,6 +10,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::data::{bool_at, event, list_at, str_at};
+use crate::pages::recipe_editor;
 use crate::recipe_model;
 use crate::shell::{Shell, not_ported};
 use crate::theme::NERV;
@@ -17,6 +19,58 @@ use crate::ui::{self, Badge, Modules, Variant, on};
 #[derive(Default)]
 pub struct State {
     pub confirming_delete: Option<String>,
+    pub editor: Option<recipe_editor::Editor>,
+    /// The Gesture library's gestures and the label catalogue, read once when the page first opens.
+    pub definitions: Vec<Value>,
+    pub labels: Vec<Value>,
+    pub loaded: bool,
+}
+
+/// Reads the gestures a step can use: the library's (and each one's start and end), and the catalogue's held ones.
+fn load(shell: &mut Shell, cx: &mut Context<Shell>) {
+    shell.states.recipes.loaded = true;
+    shell.invoke(
+        "list_gesture_definitions",
+        json!({}),
+        cx,
+        |shell, result, _| {
+            shell.states.recipes.definitions = result
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+        },
+    );
+    shell.invoke("list_model_labels", json!({}), cx, |shell, result, _| {
+        shell.states.recipes.labels = result
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+    });
+}
+
+fn offers(shell: &Shell) -> recipe_editor::Offers {
+    let st = &shell.states.recipes;
+    let mut camera_gestures: Vec<(String, String)> = st
+        .definitions
+        .iter()
+        .map(|d| {
+            (
+                str_at(d, "id").unwrap_or("").to_string(),
+                str_at(d, "name").unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    camera_gestures.extend(recipe_model::edge_gestures(&st.definitions, &st.labels));
+    recipe_editor::Offers {
+        model_labels: list_at(&shell.snapshot.automation, "loadedLabels")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        camera_gestures,
+        held: recipe_model::held_gestures(&st.labels),
+        locations: list_at(&shell.snapshot.calibration, "targets").to_vec(),
+    }
 }
 
 /// The built-in gestures a recipe uses that are switched off, so it can never fire (`offGesturesUsed`).
@@ -59,12 +113,16 @@ fn waiting_for(automation: &Value, key: &str, recipe: &str, field: &str) -> Vec<
     found
 }
 
-pub fn render(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+pub fn render(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
+    if !shell.states.recipes.loaded {
+        load(shell, cx);
+    }
     let automation = shell.snapshot.automation.clone();
     let calibration = shell.snapshot.calibration.clone();
     let settings = shell.snapshot.settings.clone();
     let names = recipe_model::location_namer(&calibration);
     let mut modules = Modules::default();
+    let mut editor_module = None;
     let mut page = ui::page().child(ui::hero(
         "Recipes",
         "Chain gestures together to control your computer.",
@@ -95,9 +153,49 @@ pub fn render(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) 
             ),
         ));
     }
-    body = body.child(not_ported(
-        "Making and editing a recipe (the editor, the pinch volume knob and snap pointer set-ups)",
-    ));
+    let editing = shell.states.recipes.editor.is_some();
+    let can_start = !editing && !calibration.is_null();
+    let start = |id: &'static str,
+                 text: &'static str,
+                 make: fn(&[Value]) -> Value,
+                 cx: &mut Context<Shell>| {
+        ui::button(
+            id,
+            text,
+            Variant::Outline,
+            can_start,
+            on(cx.listener(move |shell, _, window, cx| {
+                let locations = list_at(&shell.snapshot.calibration, "targets").to_vec();
+                recipe_editor::open(shell, make(&locations), window, cx);
+            })),
+        )
+    };
+    body = body
+        .child(div().flex().child(start(
+            "recipe-pinch-volume",
+            "Set up pinch volume knob",
+            recipe_model::pinch_volume_recipe,
+            cx,
+        )))
+        .child(ui::hint(
+            "Look at the right corner, pinch to grab, turn your wrist, then release. Choose your Pinch In and Pinch Out labels in the setup; enable only one volume recipe.",
+        ))
+        .child(div().flex().child(start(
+            "recipe-snap-pointer",
+            "Set up snap mouse pointer",
+            recipe_model::snap_pointer_recipe,
+            cx,
+        )))
+        .child(ui::hint(
+            "Snap to switch pointer mode on, point with your hand to move the pointer, pinch in and out quickly to click, or pinch and hold to drag; snap again to switch it off. Uses the snap and pinch models; a Mac needs Accessibility permission.",
+        ));
+    let new_recipe = start(
+        "recipe-new",
+        "+ New recipe",
+        |locations| recipe_model::blank_recipe(locations, "rotationKnob"),
+        cx,
+    )
+    .into_any_element();
     if !automation.is_null() && recipes.is_empty() {
         body = body.child(ui::hint(
             "No recipes yet. Create one to start controlling the volume with gestures.",
@@ -144,21 +242,35 @@ pub fn render(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) 
             ));
         }
         let (toggle_id, delete_id, ask_id) = (id.clone(), id.clone(), id.clone());
-        let actions = div().flex().items_center().gap(px(8.)).child(ui::switch(
-            SharedString::from(format!("recipe-{id}")),
-            enabled,
-            !pending,
-            on(cx.listener(move |shell, _, _, cx| {
-                let id = toggle_id.clone();
-                shell.invoke_into(
-                    "set_recipe_enabled",
-                    json!({ "id": id, "enabled": !enabled }),
-                    event::AUTOMATION,
-                    format!("recipe:{id}"),
-                    cx,
-                );
-            })),
-        ));
+        let edit_recipe = recipe.clone();
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(ui::switch(
+                SharedString::from(format!("recipe-{id}")),
+                enabled,
+                !pending,
+                on(cx.listener(move |shell, _, _, cx| {
+                    let id = toggle_id.clone();
+                    shell.invoke_into(
+                        "set_recipe_enabled",
+                        json!({ "id": id, "enabled": !enabled }),
+                        event::AUTOMATION,
+                        format!("recipe:{id}"),
+                        cx,
+                    );
+                })),
+            ))
+            .child(ui::button(
+                SharedString::from(format!("edit-{id}")),
+                "Edit",
+                Variant::Ghost,
+                !editing,
+                on(cx.listener(move |shell, _, window, cx| {
+                    recipe_editor::open(shell, edit_recipe.clone(), window, cx);
+                })),
+            ));
         let actions = if confirming.as_deref() == Some(id.as_str()) {
             actions
                 .child(ui::button(
@@ -225,12 +337,55 @@ pub fn render(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) 
                 .child(actions),
         );
     }
+    if let Some(is_new) = shell
+        .states
+        .recipes
+        .editor
+        .as_ref()
+        .map(recipe_editor::Editor::is_new)
+    {
+        let offers = offers(shell);
+        let help_open = shell
+            .states
+            .recipes
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.help_open);
+        let form = recipe_editor::render(shell, &offers, window, cx);
+        editor_module = Some(
+            modules
+                .module(
+                    if is_new { "New recipe" } else { "Edit recipe" },
+                    Some("Steps, wrist rotation and device".into()),
+                    None,
+                )
+                .child(
+                    ui::body()
+                        .child(ui::disclosure(
+                            "recipe-about",
+                            "About recipes",
+                            help_open,
+                            on(cx.listener(|shell, _, _, cx| {
+                                if let Some(e) = shell.states.recipes.editor.as_mut() {
+                                    e.help_open = !e.help_open;
+                                }
+                                cx.notify();
+                            })),
+                            || ui::hint(recipe_editor::ABOUT).into_any_element(),
+                        ))
+                        .child(form),
+                ),
+        );
+    }
+    if let Some(module) = editor_module {
+        page = page.child(module);
+    }
     page = page.child(
         modules
             .module(
                 "Your recipes",
                 Some("Switch on the ones you want".into()),
-                None,
+                Some(new_recipe),
             )
             .child(body),
     );

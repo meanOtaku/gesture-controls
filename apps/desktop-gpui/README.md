@@ -40,7 +40,7 @@ that touches Bluetooth when the app responsible for it has no Bluetooth usage de
 | Headphones | Done: connection help, telemetry, calibration (capture, add and remove locations, threshold and dwell) |
 | Settings | Done, except the section index and the Neo-brutalism theme |
 | Gestures | Done |
-| Recipes | The list (switches, badges, conflicts, delete); the editor, pointer simulator and virtual devices are not ported |
+| Recipes | The list (switches, badges, conflicts, edit, delete) and the editor: new recipe, the pinch volume knob and snap pointer set-ups, every step kind, what it controls (apps, shortcut), the pointer's settings with the head range calibration, the wrist rotation and device with the wrist range calibration, where the knob shows. The pointer simulator and virtual devices are not ported |
 | Drone | Done: live video with the drift marker, hold-to-steer buttons and arrow keys, the heartbeat, trim and flight options |
 | Recordings | Done, except finding one-session sets, converting older recordings and looking inside a session |
 | Duplicates | Done |

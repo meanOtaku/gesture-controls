@@ -9,6 +9,7 @@ pub mod gestures;
 pub mod headphones;
 pub mod labels;
 pub mod overview;
+pub mod recipe_editor;
 pub mod recipes;
 pub mod settings;
 pub mod watch;
