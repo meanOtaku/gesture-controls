@@ -187,7 +187,8 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_saved_the_hand_checked_group_trains_from_hand_labels_and_the_rest_from_recorded_ones() {
+    fn with_nothing_saved_the_hand_checked_group_trains_from_hand_labels_and_the_rest_from_recorded_ones()
+     {
         let dir = tempfile::tempdir().unwrap();
         let settings = load_from(&dir.path().join(FILE_NAME)).unwrap();
         assert_eq!(
@@ -215,7 +216,9 @@ mod tests {
         );
         set_in(&path, "Manual Verified", None).unwrap();
         assert_eq!(
-            load_from(&path).unwrap().columns_for(Some("Manual Verified")),
+            load_from(&path)
+                .unwrap()
+                .columns_for(Some("Manual Verified")),
             cols(&["label"])
         );
     }

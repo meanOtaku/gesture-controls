@@ -302,7 +302,8 @@ pub async fn open_labelling_recording_packed(
 ) -> Result<tauri::ipc::Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let (pair, name) = load(&app, &source)?;
-        view(&pair, name, source).map(|recording| tauri::ipc::Response::new(pack_recording(&recording)))
+        view(&pair, name, source)
+            .map(|recording| tauri::ipc::Response::new(pack_recording(&recording)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -337,7 +338,12 @@ pub fn pack_recording(recording: &LabellingRecording) -> Vec<u8> {
     .to_string();
     let pad = |out: &mut Vec<u8>| out.resize(out.len().div_ceil(8) * 8, 0);
     let mut out = Vec::with_capacity(
-        header.len() + 16 + [&recording.ppg, &recording.imu].iter().map(|s| s.times_ms.len() * (8 + 4 * s.columns.len()) + 8).sum::<usize>(),
+        header.len()
+            + 16
+            + [&recording.ppg, &recording.imu]
+                .iter()
+                .map(|s| s.times_ms.len() * (8 + 4 * s.columns.len()) + 8)
+                .sum::<usize>(),
     );
     out.extend((header.len() as u32).to_le_bytes());
     out.extend(header.as_bytes());
@@ -912,7 +918,12 @@ fn replayable(pair: &Pair) -> Result<Replayable<'_>, String> {
             .map(|(i, r)| (r.stamp + 60_000_000, 1, i)),
     );
     arrivals.sort();
-    Ok(Replayable { ppg, imu, origin, arrivals })
+    Ok(Replayable {
+        ppg,
+        imu,
+        origin,
+        arrivals,
+    })
 }
 
 /// The active models run over the recording as the app runs them live, in one pass from the first row to the last. The
@@ -959,39 +970,49 @@ fn replay_in_parts_of(
         (Some(first), Some(last)) => last.0 - first.0,
         _ => 0,
     };
-    let cores = std::thread::available_parallelism().map_or(1, |c| c.get()).min(most);
+    let cores = std::thread::available_parallelism()
+        .map_or(1, |c| c.get())
+        .min(most);
     let parts = (cores as i128).min(span / at_least_ns).max(1) as usize;
     if parts == 1 {
         let (results, thresholds) = replay_part(&recording, load()?, 0, 0, n);
         return Ok(with_sweeps(results, &thresholds));
     }
     let bounds: Vec<usize> = (0..=parts).map(|k| k * n / parts).collect();
-    let models: Vec<Vec<label_inference::LoadedModel>> = (0..parts).map(|_| load()).collect::<Result<_, _>>()?;
-    let done: Vec<(Vec<ModelReplay>, Vec<model_lab_core::Thresholds>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = models
-            .into_iter()
-            .enumerate()
-            .map(|(k, models)| {
-                let recording = &recording;
-                let (own_from, own_to) = (bounds[k], bounds[k + 1]);
-                let warm_from = if own_from == 0 {
-                    0
-                } else {
-                    let at = recording.arrivals[own_from].0 - warm_up_ns;
-                    recording.arrivals.partition_point(|a| a.0 < at)
-                };
-                scope.spawn(move || {
-                    // Work the user is waiting on: without this, macOS can keep a thread started here on its slow cores.
-                    #[cfg(target_os = "macos")]
-                    unsafe {
-                        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
-                    }
-                    replay_part(recording, models, warm_from, own_from, own_to)
+    let models: Vec<Vec<label_inference::LoadedModel>> =
+        (0..parts).map(|_| load()).collect::<Result<_, _>>()?;
+    let done: Vec<(Vec<ModelReplay>, Vec<model_lab_core::Thresholds>)> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = models
+                .into_iter()
+                .enumerate()
+                .map(|(k, models)| {
+                    let recording = &recording;
+                    let (own_from, own_to) = (bounds[k], bounds[k + 1]);
+                    let warm_from = if own_from == 0 {
+                        0
+                    } else {
+                        let at = recording.arrivals[own_from].0 - warm_up_ns;
+                        recording.arrivals.partition_point(|a| a.0 < at)
+                    };
+                    scope.spawn(move || {
+                        // Work the user is waiting on: without this, macOS can keep a thread started here on its slow cores.
+                        #[cfg(target_os = "macos")]
+                        unsafe {
+                            libc::pthread_set_qos_class_self_np(
+                                libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+                                0,
+                            );
+                        }
+                        replay_part(recording, models, warm_from, own_from, own_to)
+                    })
                 })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().expect("a replay part panicked")).collect()
-    });
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("a replay part panicked"))
+                .collect()
+        });
     let thresholds = done[0].1.clone();
     let mut parts = done.into_iter().map(|(results, _)| results);
     let mut joined = parts.next().unwrap_or_default();
@@ -1010,7 +1031,10 @@ fn replay_in_parts_of(
     Ok(with_sweeps(joined, &thresholds))
 }
 
-fn with_sweeps(mut results: Vec<ModelReplay>, thresholds: &[model_lab_core::Thresholds]) -> Vec<ModelReplay> {
+fn with_sweeps(
+    mut results: Vec<ModelReplay>,
+    thresholds: &[model_lab_core::Thresholds],
+) -> Vec<ModelReplay> {
     for (result, thresholds) in results.iter_mut().zip(thresholds) {
         result.sweep = sweep_of(&result.times_ms, &result.scores, thresholds);
     }
@@ -1030,7 +1054,12 @@ fn replay_part(
     use label_inference::{DetectionEvent, LabelRuntime, RuntimeMode};
     use spatial_protocol::{WatchOrientationSample, WatchPpgBatchSample};
 
-    let Replayable { ppg, imu, origin, arrivals } = recording;
+    let Replayable {
+        ppg,
+        imu,
+        origin,
+        arrivals,
+    } = recording;
     let origin = *origin;
     let ms = |stamp: i128| ms_after(stamp, origin);
     let field = |line: &str, i: usize| {
@@ -1064,7 +1093,8 @@ fn replay_part(
     // Detections started in this part's own rows and not yet ended.
     let mut open: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
     // Each label's latest decision, own or not: a detection still on at the end lasts to it.
-    let mut last_decision: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    let mut last_decision: std::collections::BTreeMap<String, f64> =
+        std::collections::BTreeMap::new();
     let mut previous_motion: Option<u64> = None;
     let mut previous_pulse: Option<u64> = None;
     for (position, &(arrival, kind, index)) in arrivals.iter().enumerate().skip(from) {
@@ -1244,7 +1274,8 @@ pub async fn labelling_model_replay(
         {
             return Ok(done.as_ref().clone());
         }
-        let _waiting = crate::user_waiting::UserWaiting::begin("Replaying a recording through its models");
+        let _waiting =
+            crate::user_waiting::UserWaiting::begin("Replaying a recording through its models");
         let done = replay_in_parts(&pair, &|| {
             let (models, _) = label_inference::load_active_models(&registry, &dir);
             Ok(models)
@@ -1270,14 +1301,26 @@ static REPLAYS: std::sync::LazyLock<ReplayCache> = std::sync::LazyLock::new(Defa
 mod tests {
     #[test]
     fn a_packed_recording_holds_its_header_then_each_stream_s_times_and_values() {
-        let column = |name: &str, values: Vec<Option<f64>>| super::LabellingColumn { name: name.into(), values };
+        let column = |name: &str, values: Vec<Option<f64>>| super::LabellingColumn {
+            name: name.into(),
+            values,
+        };
         let recording = super::LabellingRecording {
             name: "r".into(),
             source: super::LabellingSource::Dataset { id: "d".into() },
             duration_ms: 20.0,
             origin_ns: "1000".into(),
-            ppg: super::LabellingStream { times_ms: vec![0.0, 40.5], columns: vec![column("ppg_green", vec![Some(2_224_000.0), None])] },
-            imu: super::LabellingStream { times_ms: vec![1.25], columns: vec![column("accel_x", vec![Some(0.018_093_1)]), column("gyro_x", vec![None])] },
+            ppg: super::LabellingStream {
+                times_ms: vec![0.0, 40.5],
+                columns: vec![column("ppg_green", vec![Some(2_224_000.0), None])],
+            },
+            imu: super::LabellingStream {
+                times_ms: vec![1.25],
+                columns: vec![
+                    column("accel_x", vec![Some(0.018_093_1)]),
+                    column("gyro_x", vec![None]),
+                ],
+            },
             label_intervals: vec![],
             manual_intervals: vec![],
             context: Default::default(),
@@ -1285,8 +1328,14 @@ mod tests {
         let bytes = super::pack_recording(&recording);
         let length = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
         let header: serde_json::Value = serde_json::from_slice(&bytes[4..4 + length]).unwrap();
-        assert_eq!(header["ppg"], serde_json::json!({"rows": 2, "columns": ["ppg_green"]}));
-        assert_eq!(header["imu"]["columns"], serde_json::json!(["accel_x", "gyro_x"]));
+        assert_eq!(
+            header["ppg"],
+            serde_json::json!({"rows": 2, "columns": ["ppg_green"]})
+        );
+        assert_eq!(
+            header["imu"]["columns"],
+            serde_json::json!(["accel_x", "gyro_x"])
+        );
         let mut at = (4 + length).div_ceil(8) * 8;
         let f64_at = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
         let f32_at = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
@@ -1685,19 +1734,41 @@ mod tests {
     /// history): the same as one pass, scores, detections and all.
     #[test]
     fn a_replay_in_parts_is_the_one_pass_replay() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../crates/label-inference/tests/fixtures/ppg_imu_onset_100hz_bundle");
-        let expected: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../crates/label-inference/tests/fixtures/ppg_imu_onset_100hz_bundle");
+        let expected: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
         let mut ppg = dataset_files::ppg_header();
         for (i, r) in expected["samples"].as_array().unwrap().iter().enumerate() {
-            ppg += &format!("\n{},{},{},{},{},0,,", r[0].as_u64().unwrap(), i, r[1], r[2], r[3]);
+            ppg += &format!(
+                "\n{},{},{},{},{},0,,",
+                r[0].as_u64().unwrap(),
+                i,
+                r[1],
+                r[2],
+                r[3]
+            );
         }
         let mut imu = dataset_files::imu_header();
         for (i, r) in expected["motion"].as_array().unwrap().iter().enumerate() {
-            imu += &format!("\n{},{},{},{},{},{},{},{},1,0,0,0,,", r[0].as_u64().unwrap(), i, r[1], r[2], r[3], r[4], r[5], r[6]);
+            imu += &format!(
+                "\n{},{},{},{},{},{},{},{},1,0,0,0,,",
+                r[0].as_u64().unwrap(),
+                i,
+                r[1],
+                r[2],
+                r[3],
+                r[4],
+                r[5],
+                r[6]
+            );
         }
-        let pair = dataset_files::parse_pair_with(&format!("{ppg}\n"), &format!("{imu}\n"), false).unwrap();
+        let pair = dataset_files::parse_pair_with(&format!("{ppg}\n"), &format!("{imu}\n"), false)
+            .unwrap();
         let load = || {
-            use model_lab_core::{LifecycleState, ModelOrigin, ModelVersion, ModelVersionId, ProjectId};
+            use model_lab_core::{
+                LifecycleState, ModelOrigin, ModelVersion, ModelVersionId, ProjectId,
+            };
             let bundle = label_inference::validate_bundle(&dir, None).map_err(|e| e.to_string())?;
             let mut version = ModelVersion::new(
                 ModelVersionId::new("trees-fixture").unwrap(),
@@ -1716,10 +1787,19 @@ mod tests {
             version.thresholds.activation = 0.5;
             version.thresholds.release = 0.4;
             version.state = LifecycleState::Active;
-            Ok(vec![label_inference::LoadedModel::load(bundle, &version).unwrap()])
+            Ok(vec![
+                label_inference::LoadedModel::load(bundle, &version).unwrap(),
+            ])
         };
         let one = replay(&pair, load().unwrap()).unwrap();
-        assert!(one[0].times_ms.len() > 250 && !one[0].detections.is_empty(), "the trace has decisions and detections: {} decisions, {} detections, top {:?}, rejections {:?}", one[0].times_ms.len(), one[0].detections.len(), one[0].scores.iter().copied().fold(0.0, f64::max), one[0].rejections);
+        assert!(
+            one[0].times_ms.len() > 250 && !one[0].detections.is_empty(),
+            "the trace has decisions and detections: {} decisions, {} detections, top {:?}, rejections {:?}",
+            one[0].times_ms.len(),
+            one[0].detections.len(),
+            one[0].scores.iter().copied().fold(0.0, f64::max),
+            one[0].rejections
+        );
         let parts = replay_in_parts_of(&pair, &load, 3_000_000_000, 8, 12_000_000_000).unwrap();
         assert_eq!(one, parts);
     }
@@ -1730,7 +1810,9 @@ mod tests {
     #[ignore = "one-off: set LABELLING_E2E_MODEL_LAB and LABELLING_E2E_SOURCES"]
     fn the_parts_replay_exactly_what_one_pass_does() {
         let dir = PathBuf::from(std::env::var("LABELLING_E2E_MODEL_LAB").unwrap());
-        let registry = model_lab_core::load_registry_file(&dir.join("registry-v2.json")).unwrap().unwrap();
+        let registry = model_lab_core::load_registry_file(&dir.join("registry-v2.json"))
+            .unwrap()
+            .unwrap();
         let load = || {
             let (models, failures) = label_inference::load_active_models(&registry, &dir);
             assert!(failures.is_empty(), "{failures:?}");
@@ -1745,7 +1827,11 @@ mod tests {
             let parts = replay_in_parts(&pair, &load).unwrap();
             let parts_s = started.elapsed().as_secs_f64();
             // Many short parts too: more boundaries for a detection or a gap to fall across.
-            assert_eq!(one, replay_in_parts_of(&pair, &load, 20_000_000_000, 64, PART_WARM_UP_NS).unwrap(), "{source} in 20 s parts");
+            assert_eq!(
+                one,
+                replay_in_parts_of(&pair, &load, 20_000_000_000, 64, PART_WARM_UP_NS).unwrap(),
+                "{source} in 20 s parts"
+            );
             for (a, b) in one.iter().zip(&parts) {
                 assert_eq!(a.times_ms.len(), b.times_ms.len(), "{}: decisions", a.label);
                 assert_eq!(a.detections, b.detections, "{}: detections", a.label);

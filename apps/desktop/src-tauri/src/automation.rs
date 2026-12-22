@@ -2980,11 +2980,7 @@ mod tests {
             .iter()
             .filter(|event| !matches!(event, PointerEvent::Point { .. }))
             .collect();
-        assert_eq!(
-            clicks,
-            vec![&PointerEvent::Click],
-            "{pointer:?}"
-        );
+        assert_eq!(clicks, vec![&PointerEvent::Click], "{pointer:?}");
         // Only the pointer came on: the knob never grabbed the pinch.
         assert_eq!(started, vec!["pointer".to_string()]);
     }

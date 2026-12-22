@@ -395,16 +395,24 @@ pub(crate) fn dataset_sha(path: &std::path::Path) -> Result<String, String> {
     // Remembered while the files it is made from are unchanged (their sizes and change times): planning a run asks for
     // every chosen recording's, and reading and hashing a hundred recordings took seconds each time a choice changed.
     let files: Vec<PathBuf> = if path.is_dir() {
-        [dataset_files::META_FILE, dataset_files::PPG_FILE, dataset_files::IMU_FILE]
-            .iter()
-            .map(|name| path.join(name))
-            .collect()
+        [
+            dataset_files::META_FILE,
+            dataset_files::PPG_FILE,
+            dataset_files::IMU_FILE,
+        ]
+        .iter()
+        .map(|name| path.join(name))
+        .collect()
     } else {
         vec![path.to_path_buf()]
     };
     let stamps: Vec<Option<(u64, std::time::SystemTime)>> = files
         .iter()
-        .map(|f| fs::metadata(f).ok().and_then(|m| Some((m.len(), m.modified().ok()?))))
+        .map(|f| {
+            fs::metadata(f)
+                .ok()
+                .and_then(|m| Some((m.len(), m.modified().ok()?)))
+        })
         .collect();
     if let Ok(cache) = DATASET_SHAS.lock()
         && let Some((was, sha)) = cache.get(path)

@@ -1215,8 +1215,9 @@ impl LabelRuntimeHost {
             .versions
             .values()
             .map(|v| {
-                let manifest = model_lab_dir
-                    .and_then(|dir| cached_manifest(&dir.join(&v.artifact_dir).join("manifest.json")));
+                let manifest = model_lab_dir.and_then(|dir| {
+                    cached_manifest(&dir.join(&v.artifact_dir).join("manifest.json"))
+                });
                 LabelModelView {
                     id: v.id.to_string(),
                     label: v.label.to_string(),
@@ -1875,7 +1876,13 @@ pub(crate) fn training_history_of(
 /// What the Inspect view needs about one model: where it came from, its manifest, and, for a model trained here, the
 /// inspection the trainer wrote (the weights, the importance of each input, real windows, the scores on held-out windows).
 type ManifestCache = Mutex<
-    BTreeMap<std::path::PathBuf, ((u64, std::time::SystemTime), std::sync::Arc<serde_json::Value>)>,
+    BTreeMap<
+        std::path::PathBuf,
+        (
+            (u64, std::time::SystemTime),
+            std::sync::Arc<serde_json::Value>,
+        ),
+    >,
 >;
 static MANIFESTS: std::sync::LazyLock<ManifestCache> = std::sync::LazyLock::new(Default::default);
 
@@ -2890,15 +2897,28 @@ mod tests {
         ];
         std::fs::create_dir_all(root.path().join("training-runs/run-9/gestures/pinch_in")).unwrap();
         std::fs::write(
-            root.path().join("training-runs/run-9/gestures/pinch_in/inspection.json"),
+            root.path()
+                .join("training-runs/run-9/gestures/pinch_in/inspection.json"),
             br#"{"version":2,"target":"pinch_in"}"#,
         )
         .unwrap();
         let view = read_model_inspection_of(root.path(), &multi, Some("pinch_in")).unwrap();
-        assert_eq!((view.label.as_str(), &view.inspection.unwrap()["target"]), ("pinch_in", &serde_json::json!("pinch_in")));
-        let own = read_model_inspection_of(root.path(), &multi, Some(multi.label.as_str())).unwrap();
-        assert_eq!(own.inspection.unwrap()["version"], 1, "its own label is the model's own inspection");
-        assert!(read_model_inspection_of(root.path(), &multi, Some("fist")).unwrap_err().contains("not one of"));
+        assert_eq!(
+            (view.label.as_str(), &view.inspection.unwrap()["target"]),
+            ("pinch_in", &serde_json::json!("pinch_in"))
+        );
+        let own =
+            read_model_inspection_of(root.path(), &multi, Some(multi.label.as_str())).unwrap();
+        assert_eq!(
+            own.inspection.unwrap()["version"],
+            1,
+            "its own label is the model's own inspection"
+        );
+        assert!(
+            read_model_inspection_of(root.path(), &multi, Some("fist"))
+                .unwrap_err()
+                .contains("not one of")
+        );
 
         // A model whose files are gone says so instead of showing nothing.
         let gone = tempfile::tempdir().unwrap();
