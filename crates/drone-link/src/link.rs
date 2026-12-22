@@ -80,7 +80,7 @@ impl Endpoint {
 }
 
 /// Loopback, or the same /24. A default route would "reach" the drone without being on its Wi-Fi at all.
-fn same_network(local: IpAddr, host: IpAddr) -> bool {
+pub(crate) fn same_network(local: IpAddr, host: IpAddr) -> bool {
     if host.is_loopback() {
         return true;
     }
@@ -627,7 +627,7 @@ fn auto_hold_due(airborne: Duration, holding: bool, pressing: bool, tried: bool)
     !tried && !holding && !pressing && airborne >= AUTO_HOLD_AFTER && airborne < AUTO_HOLD_GIVE_UP
 }
 
-fn unbound_socket(host: IpAddr) -> std::io::Result<UdpSocket> {
+pub(crate) fn unbound_socket(host: IpAddr) -> std::io::Result<UdpSocket> {
     let any: IpAddr = match host {
         IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),

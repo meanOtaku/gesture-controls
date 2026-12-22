@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { droneDevice, firmwareVersion, getDroneSnapshot, publishDroneState, type DroneState, type DroneStatus } from "./droneStatus";
+import type { LiteWingState } from "./liteWing";
 
 const state: DroneState = {
   phase: "open",
@@ -39,7 +40,27 @@ const state: DroneState = {
 
 const status = (over: Partial<DroneStatus>): DroneStatus => ({ ...state, videoRate: null, ...over });
 
+const liteWing = (over: Partial<LiteWingState>) => ({
+  searching: false, declined: false, connected: true, failsafeTripped: false, phase: "disarmed", ...over,
+}) as LiteWingState;
+
 afterEach(() => publishDroneState(null));
+
+describe("droneDevice with a LiteWing", () => {
+  it("shows the LiteWing when it is there, though the Wi-Fi drone is not", () => {
+    const none = status({ phase: "disconnected" });
+    expect(droneDevice(none, liteWing({}))).toEqual({ tone: "active", text: "ONLINE" });
+    expect(droneDevice(null, liteWing({ phase: "flying" })).text).toBe("FLYING");
+    expect(droneDevice(none, liteWing({ connected: false })).text).toBe("NO ANSWER");
+  });
+
+  it("leaves the Wi-Fi drone alone while the LiteWing is away", () => {
+    expect(droneDevice(status({}), liteWing({ connected: false, searching: true })).text).toBe("ONLINE");
+    expect(droneDevice(status({}), liteWing({ connected: false })).text).toBe("ONLINE");
+    expect(droneDevice(null, liteWing({ connected: false, searching: true })).text).toBe("OFFLINE");
+    expect(droneDevice(null, liteWing({ connected: false, declined: true })).text).toBe("OFFLINE");
+  });
+});
 
 describe("droneDevice", () => {
   it("is offline with no link", () => {

@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, memo } from "react";
 import { getCameraController } from "../../features/camera/cameraService";
-import { droneDevice, getDroneSnapshot, subscribeDrone } from "../../features/drone/droneStatus";
+import { droneDevice, getDroneSnapshot, getLiteWingSnapshot, subscribeDrone } from "../../features/drone/droneStatus";
 import { useModelReadiness, type ReadinessState } from "../../features/model-lab/readiness";
 import { AnimatedText, AnimatedWord } from "../../components/app/AnimatedNumber";
 import { useThemeIs } from "../../shared/theme/useThemeIs";
@@ -155,9 +155,10 @@ function NervBarsView({ activeTab, ...status }: { activeTab: AppTab } & NavStatu
   const camera = getCameraController();
   const cameraOn = useSyncExternalStore(camera.subscribe, () => camera.getSnapshot().status === "on", () => false);
   const droneStatus = useSyncExternalStore(subscribeDrone, getDroneSnapshot, () => null);
+  const liteWing = useSyncExternalStore(subscribeDrone, getLiteWingSnapshot, () => null);
   const now = useClock();
   if (!nerv) return null;
-  const drone = droneDevice(droneStatus);
+  const drone = droneDevice(droneStatus, liteWing);
   const devices: DeviceTones = {
     headphones: status.headphonesConnected ? "active" : "offline",
     watch: !status.watchConnected ? "offline" : status.watchWorn === false ? "caution" : "active",

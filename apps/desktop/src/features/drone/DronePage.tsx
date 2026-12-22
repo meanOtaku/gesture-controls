@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { getDroneSnapshot, subscribeDrone, type DroneState } from "./droneStatus";
+import { LiteWingPanel } from "./LiteWingPanel";
 
 export type { DroneFlow, DroneState } from "./droneStatus";
 
@@ -17,6 +18,7 @@ const HEIGHT_RATE = 30;
 /** How hard the steering buttons and arrow keys push, within the backend's limit. */
 const NUDGE = 25;
 const REVERSE_KEY = "droneReverse";
+const DRONE_KEY = "droneSelected";
 const TRIM_KEY = "droneTrim";
 const AUTO_HOLD_KEY = "droneAutoHold";
 /** The backend's trim limit. */
@@ -159,8 +161,8 @@ const PHASE_LABEL: Record<DroneState["phase"], string> = {
   closed: "Closed",
 };
 
-/** Flies a Wi-Fi drone from the watch. The backend enforces every rule here; the page only shows and asks. */
-export function DronePage() {
+/** Flies the DM002HW, a Wi-Fi toy drone, from the watch. The backend enforces every rule here; this only shows and asks. */
+function WifiUavPanel({ onBusy }: { onBusy: (busy: boolean) => void }) {
   const [state, setState] = useState<DroneState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -226,6 +228,7 @@ export function DronePage() {
   const autoHoldRef = useRef(autoHold);
   autoHoldRef.current = autoHold;
   const armed = state?.armed === true;
+  useEffect(() => { onBusy(armed); }, [armed, onBusy]);
 
   useEffect(() => {
     if (!connected) return;
@@ -326,14 +329,7 @@ export function DronePage() {
   );
 
   return (
-    <main className="shell">
-      <header className="hero">
-        <div>
-          <h1>Drone</h1>
-          <p className="subtitle">Hold the watch button and tilt your wrist to steer a Wi-Fi drone.</p>
-        </div>
-      </header>
-
+    <>
       {error && <Alert variant="destructive" role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
       {state?.failsafeTripped && (
         <Alert variant="destructive" role="alert">
@@ -511,6 +507,62 @@ export function DronePage() {
           </details>
         </CardContent>
       </Card>
+    </>
+  );
+}
+
+const DRONES = [
+  { id: "litewing", name: "LiteWing", about: "Holds its own height and position, and reports back." },
+  { id: "wifiUav", name: "DM002HW", about: "The Wi-Fi toy drone: hold the watch button and tilt your wrist to steer it." },
+] as const;
+type DroneId = (typeof DRONES)[number]["id"];
+
+function loadDrone(): DroneId {
+  try {
+    return localStorage.getItem(DRONE_KEY) === "wifiUav" ? "wifiUav" : "litewing";
+  } catch {
+    return "litewing";
+  }
+}
+
+/** One drone's controls at a time. */
+export function DronePage() {
+  const [drone, setDrone] = useState<DroneId>(loadDrone);
+  // Hiding an armed drone's controls would stop its heartbeat, and the drone would land.
+  const [busy, setBusy] = useState(false);
+
+  const choose = (next: DroneId) => {
+    if (next === drone) return;
+    setBusy(false);
+    setDrone(next);
+    save(DRONE_KEY, next);
+  };
+
+  return (
+    <main className="shell">
+      <header className="hero">
+        <div>
+          <h1>Drone</h1>
+          <p className="subtitle">{DRONES.find((one) => one.id === drone)?.about}</p>
+        </div>
+      </header>
+
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Which drone">
+        {DRONES.map((one) => (
+          <Button
+            key={one.id}
+            variant={one.id === drone ? "default" : "outline"}
+            aria-pressed={one.id === drone}
+            disabled={busy && one.id !== drone}
+            onClick={() => choose(one.id)}
+          >
+            {one.name}
+          </Button>
+        ))}
+        {busy && <span className="subtitle" style={{ margin: 0 }}>Land it before switching drones.</span>}
+      </div>
+
+      {drone === "litewing" ? <LiteWingPanel onBusy={setBusy} /> : <WifiUavPanel onBusy={setBusy} />}
     </main>
   );
 }

@@ -359,6 +359,8 @@ function MainApp() {
         hideOverlay();
         // Lands rather than stops: Down is the one way of stopping the motors proven on the drone.
         if (inTauri) void Promise.resolve(invoke("drone_land")).catch(() => {});
+        // The LiteWing's emergency stop: cuts its motors at once, even in the air.
+        if (inTauri) void Promise.resolve(invoke("litewing_stop")).catch(() => {});
         return;
       }
       const target = event.target;

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatedText } from "../../../components/app/AnimatedNumber";
 import type { HeadTrackerStatus, PpgState, WatchStatus } from "../../../shared/protocol/events";
 import { useThemeIs } from "../../../shared/theme/useThemeIs";
-import { droneDevice, firmwareVersion, getDroneSnapshot, subscribeDrone, type DroneStatus } from "../../drone/droneStatus";
+import { droneDevice, firmwareVersion, getDroneSnapshot, getLiteWingSnapshot, showsLiteWing, subscribeDrone, type DroneStatus } from "../../drone/droneStatus";
+import type { LiteWingState } from "../../drone/liteWing";
 
 const COLLAPSED_KEY = "nervTelemetryCollapsed";
 const MAX_LOG = 8;
@@ -36,7 +37,7 @@ function SegmentBar({ percent, label }: { percent: number; label: string }) {
   );
 }
 
-const fixed = (value: number, digits: number) => value.toFixed(digits);
+const fixed = (value: number | null, digits: number) => value === null ? "—" : value.toFixed(digits);
 const PPG_WORDS: Record<PpgState, string> = {
   idle: "IDLE",
   permission_required: "PERMISSION NEEDED",
@@ -76,15 +77,30 @@ function useEventLog(headConnected: boolean, watchConnected: boolean, worn: bool
 
 const signed = (value: number) => `${value > 0 ? "+" : ""}${value}`;
 
-/** Only what the drone link really measures. The drone reports no battery or height, so neither is shown. */
-function DroneModule({ status }: { status: DroneStatus | null }) {
-  const device = droneDevice(status);
+function LiteWingRows({ state }: { state: LiteWingState }) {
+  const t = state.telemetry;
+  return (
+    <>
+      <Row label="BATTERY" value={fixed(t.battery, 2)} unit=" V" />
+      <Row label="HEIGHT" value={fixed(t.height, 2)} unit=" m" />
+      <Row label="POSITION" value={`${fixed(t.x, 2)} / ${fixed(t.y, 2)}`} unit=" m" />
+      <Row label="FLOW" value={fixed(t.flowQuality, 0)} />
+      <Row label="READY" value={state.preflight === null ? "● YES" : "○ NO"} />
+      <Row label="LINK" value={state.roundTripMs === null ? "—" : String(state.roundTripMs)} unit=" ms" />
+    </>
+  );
+}
+
+/** Only what the drone link really measures. The Wi-Fi drone reports no battery or height, so neither is shown for it. */
+function DroneModule({ status, liteWing }: { status: DroneStatus | null; liteWing: LiteWingState | null }) {
+  const device = droneDevice(status, liteWing);
+  const showLiteWing = showsLiteWing(status, liteWing) && liteWing.connected;
   const live = status?.phase === "open";
   const trust = status?.flow ? status.flow.confidence * 100 : null;
   return (
     <section className="nerv-module" aria-label="Drone">
       <header><span>03 / DRONE</span><StatusTag tone={device.tone} text={device.tone === "offline" ? undefined : `${TAGS[device.tone].slice(0, 1)} ${device.text}`} /></header>
-      {live && status ? (
+      {showLiteWing ? <LiteWingRows state={liteWing} /> : live && status ? (
         <>
           {status.firmware && <Row label="FIRMWARE" value={firmwareVersion(status.firmware) ?? "—"} />}
           <Row label="ARMED" value={status.armed ? "▲ YES" : "○ NO"} />
@@ -129,7 +145,8 @@ function Panel({ headStatus, watchStatus, handPreviewRef }: PanelProps) {
   const watchConnected = watchStatus?.connected === true;
   const worn = watchStatus?.worn ?? null;
   const droneStatus = useSyncExternalStore(subscribeDrone, getDroneSnapshot, () => null);
-  const log = useEventLog(headConnected, watchConnected, worn, watchStatus?.ppgState ?? null, droneDevice(droneStatus).text);
+  const liteWing = useSyncExternalStore(subscribeDrone, getLiteWingSnapshot, () => null);
+  const log = useEventLog(headConnected, watchConnected, worn, watchStatus?.ppgState ?? null, droneDevice(droneStatus, liteWing).text);
 
   if (collapsed) {
     return (
@@ -183,7 +200,7 @@ function Panel({ headStatus, watchStatus, handPreviewRef }: PanelProps) {
         )}
       </section>
 
-      <DroneModule status={droneStatus} />
+      <DroneModule status={droneStatus} liteWing={liteWing} />
 
       <section className="nerv-module" aria-label="Event log">
         <header><span>04 / EVENT LOG</span></header>

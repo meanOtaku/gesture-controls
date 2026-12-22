@@ -51,6 +51,7 @@ const button = (name: string) => screen.getByRole("button", { name }) as HTMLBut
 
 beforeEach(() => {
   invoke.mockReset();
+  localStorage.setItem("droneSelected", "wifiUav");
   Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
 });
 
@@ -203,6 +204,7 @@ describe("DronePage", () => {
     vi.useFakeTimers();
     try {
       window.localStorage.clear();
+    localStorage.setItem("droneSelected", "wifiUav");
       await show({ phase: "open", armed: true });
       const beats = () => invoke.mock.calls.filter(([command]) => command === "drone_heartbeat").map(([, args]) => ({ height: args.input.height, aileron: args.input.aileron, elevator: args.input.elevator }));
       fireEvent.click(screen.getByLabelText("Reverse left and right"));
@@ -213,6 +215,7 @@ describe("DronePage", () => {
     } finally {
       vi.useRealTimers();
       window.localStorage.clear();
+    localStorage.setItem("droneSelected", "wifiUav");
     }
   });
 
@@ -231,6 +234,7 @@ describe("DronePage", () => {
     vi.useFakeTimers();
     try {
       window.localStorage.clear();
+    localStorage.setItem("droneSelected", "wifiUav");
       await show({ phase: "open" });
       const inputs = () => invoke.mock.calls.filter(([command]) => command === "drone_heartbeat").map(([, args]) => args.input);
       fireEvent.click(screen.getByRole("button", { name: "Trim sideways right" }));
@@ -246,6 +250,7 @@ describe("DronePage", () => {
     } finally {
       vi.useRealTimers();
       window.localStorage.clear();
+    localStorage.setItem("droneSelected", "wifiUav");
     }
   });
 
@@ -253,6 +258,7 @@ describe("DronePage", () => {
     vi.useFakeTimers();
     try {
       window.localStorage.clear();
+    localStorage.setItem("droneSelected", "wifiUav");
       await show({ phase: "open" });
       const inputs = () => invoke.mock.calls.filter(([command]) => command === "drone_heartbeat").map(([, args]) => args.input);
       expect(screen.getByText(/Needs one measurement first/)).toBeTruthy();
@@ -268,6 +274,7 @@ describe("DronePage", () => {
     } finally {
       vi.useRealTimers();
       window.localStorage.clear();
+    localStorage.setItem("droneSelected", "wifiUav");
     }
   });
 
@@ -392,5 +399,22 @@ describe("DronePage", () => {
     expect(options).not.toBeNull();
     expect(options).not.toHaveAttribute("open");
     expect(within(options as HTMLElement).getByRole("button", { name: "Reset trim" })).toBeInTheDocument();
+  });
+
+  it("shows one drone at a time and remembers which", async () => {
+    localStorage.removeItem("droneSelected");
+    await show({});
+    expect(screen.getByRole("region", { name: "LiteWing" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Connection" })).toBeNull();
+    fireEvent.click(button("DM002HW"));
+    expect(screen.queryByRole("region", { name: "LiteWing" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Connection" })).toBeTruthy();
+    expect(localStorage.getItem("droneSelected")).toBe("wifiUav");
+  });
+
+  it("will not switch away from an armed drone, as hiding it would land it", async () => {
+    await show({ phase: "open", armed: true });
+    expect(button("LiteWing").disabled).toBe(true);
+    expect(screen.getByText("Land it before switching drones.")).toBeTruthy();
   });
 });

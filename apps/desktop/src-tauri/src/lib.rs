@@ -26,6 +26,9 @@ mod label_runtime;
 mod label_training;
 mod labelling;
 mod latest_write;
+mod litewing;
+mod litewing_ground;
+mod litewing_options;
 mod miss_recorder;
 mod mistakes;
 mod model_lab;
@@ -36,8 +39,8 @@ mod pointer_simulator;
 mod recording_bundle;
 mod recording_sequence;
 mod sealed_test;
-mod user_waiting;
 mod settings;
+mod user_waiting;
 mod watch;
 mod watch_power;
 
@@ -72,7 +75,13 @@ fn exit_gracefully(handle: tauri::AppHandle, reason: &'static str) {
     tauri::async_runtime::spawn(async move {
         // Closing the link lands an armed drone first, so this comes before anything else goes away.
         let drone_link = handle.state::<drone::DroneRuntime>().shut_down();
-        let closing = tauri::async_runtime::spawn_blocking(move || drop(drone_link));
+        let litewing = handle.state::<litewing::LiteWingRuntime>().shut_down();
+        let closing = tauri::async_runtime::spawn_blocking(move || {
+            drop(drone_link);
+            if let Some(litewing) = litewing {
+                litewing.close();
+            }
+        });
         if tokio::time::timeout(TEARDOWN_TIMEOUT, closing)
             .await
             .is_err()
@@ -216,6 +225,7 @@ pub fn run() {
         .manage(automation::AutomationRuntime::default())
         .manage(pointer_simulator::PointerSimulator::default())
         .manage(drone::DroneRuntime::default())
+        .manage(litewing::LiteWingRuntime::default())
         .manage(label_runtime::LabelRuntimeHost::default())
         .manage(label_training::LabelTrainingRuntime::default())
         .manage(calibration::CalibrationRuntime::default())
@@ -246,6 +256,28 @@ pub fn run() {
             drone::drone_take_off,
             drone::drone_land,
             drone::drone_stop,
+            litewing::get_litewing_state,
+            litewing::litewing_connect,
+            litewing::litewing_disconnect,
+            litewing::litewing_heartbeat,
+            litewing::litewing_take_off,
+            litewing::litewing_land,
+            litewing::litewing_stop,
+            litewing::litewing_set_setting,
+            litewing::litewing_set_fence,
+            litewing::litewing_step,
+            litewing::litewing_stay,
+            litewing::litewing_keep_hover_thrust,
+            litewing::litewing_set_options,
+            litewing::litewing_set_leds,
+            litewing::litewing_command,
+            litewing::litewing_route,
+            litewing::litewing_set_dry_run,
+            litewing::litewing_match_tracks,
+            litewing::litewing_calibrate,
+            litewing::litewing_record,
+            litewing::litewing_put_settings_back,
+            litewing::litewing_save_log,
             label_runtime::get_label_runtime_status,
             miss_recorder::mark_miss,
             permissions::get_permissions,
@@ -418,6 +450,7 @@ pub fn run() {
             // Read the recordings for training in the background, so Model Lab's first plan does not wait on it.
             label_training::warm_caches(&handle);
             drone::spawn_auto_connect(handle.clone());
+            litewing::spawn(handle.clone());
 
             // `npm start` asks where to send its "please quit" first, so it can wait for the
             // watch to be disconnected before tearing the rest of the process tree down.

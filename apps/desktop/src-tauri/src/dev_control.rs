@@ -11,6 +11,10 @@
 //!   a `TrainRequest` in a file, as the Train panel would (a model of many gestures is long to pick by hand);
 //!   `/train/status`: the run under way.
 //! - `/models/activate?id=<model version>`: activates an approved model, as Model Lab's Activate does (rolled back there).
+//! - `/litewing`: what the Drone page shows about the LiteWing; `/litewing/calibrate`: its Calibrate button, which keeps
+//!   the motors off; `/litewing/reconnect`: closes the session and opens another, on the ground only;
+//!   `/litewing/sensor-test?calibration=0&lights=/path/to/leds.json`: on the ground only, switches the flow sensor's
+//!   factory calibration (0 or 1) and the lights (`LedOptions` in a file). Nothing here can arm or fly it.
 //!
 //! Release builds have none of this: anything on the machine could otherwise move the pointer and click.
 
@@ -41,12 +45,56 @@ fn labels(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// Changes what could disturb the flow sensor, to compare its readings while the drone sits still.
+fn sensor_test(runtime: &crate::litewing::LiteWingRuntime, path: &str) -> Result<(), String> {
+    if runtime.state().phase != "disarmed" {
+        return Err("only on the ground".into());
+    }
+    if let Some(calibration) = query(path, "calibration") {
+        let on = if calibration == "0" { 0.0 } else { 1.0 };
+        runtime.set_setting("motion.factoryCal", on)?;
+    }
+    if let Some(file) = query(path, "lights") {
+        let text = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+        runtime.set_leds(serde_json::from_str(&text).map_err(|error| error.to_string())?)?;
+    }
+    Ok(())
+}
+
 /// Answers one request: the status code and the JSON body.
 fn answer(app: &AppHandle, path: &str) -> (u16, String) {
     let simulator = app.state::<PointerSimulator>();
     let route = path.split('?').next().unwrap_or("");
     if let Some(answer) = training(app, route, path) {
         return answer;
+    }
+    if matches!(
+        route,
+        "/litewing" | "/litewing/calibrate" | "/litewing/reconnect" | "/litewing/sensor-test"
+    ) {
+        let runtime = app.state::<crate::litewing::LiteWingRuntime>();
+        if route == "/litewing/reconnect" {
+            if runtime.state().phase != "disarmed" {
+                return (409, "only on the ground".into());
+            }
+            runtime.disconnect();
+            runtime.connect();
+        }
+        if route == "/litewing/sensor-test"
+            && let Err(error) = sensor_test(&runtime, path)
+        {
+            return (409, error);
+        }
+        if route == "/litewing/calibrate"
+            && let Err(error) = runtime.calibrate(false)
+        {
+            return (409, error);
+        }
+        let state = runtime.state();
+        return match serde_json::to_string(&state) {
+            Ok(body) => (200, body),
+            Err(error) => (500, error.to_string()),
+        };
     }
     let result: Result<(), String> = match route {
         "/sim/on" => {
@@ -89,8 +137,10 @@ fn answer(app: &AppHandle, path: &str) -> (u16, String) {
 fn training(app: &AppHandle, route: &str, path: &str) -> Option<(u16, String)> {
     use crate::label_training;
     let request = || -> Result<label_training::TrainRequest, String> {
-        let file = query(path, "request").ok_or("give request=<path of a TrainRequest JSON file>")?;
-        let text = std::fs::read_to_string(file).map_err(|e| format!("could not read {file}: {e}"))?;
+        let file =
+            query(path, "request").ok_or("give request=<path of a TrainRequest JSON file>")?;
+        let text =
+            std::fs::read_to_string(file).map_err(|e| format!("could not read {file}: {e}"))?;
         serde_json::from_str(&text).map_err(|e| format!("not a TrainRequest: {e}"))
     };
     let json = |value: Result<serde_json::Value, String>| match value {
@@ -99,7 +149,10 @@ fn training(app: &AppHandle, route: &str, path: &str) -> Option<(u16, String)> {
     };
     Some(match route {
         "/train/plan" => json(request().and_then(|r| {
-            let plan = tauri::async_runtime::block_on(label_training::plan_label_training(app.clone(), r))?;
+            let plan = tauri::async_runtime::block_on(label_training::plan_label_training(
+                app.clone(),
+                r,
+            ))?;
             serde_json::to_value(plan).map_err(|e| e.to_string())
         })),
         "/train/start" => json(request().and_then(|r| {
@@ -115,55 +168,100 @@ fn training(app: &AppHandle, route: &str, path: &str) -> Option<(u16, String)> {
             query(path, "id")
                 .ok_or_else(|| "give id=<model version>".to_string())
                 .and_then(|id| {
-                    app.state::<crate::label_runtime::LabelRuntimeHost>().activate_model(app, id)?;
+                    app.state::<crate::label_runtime::LabelRuntimeHost>()
+                        .activate_model(app, id)?;
                     Ok(serde_json::json!({ "activated": id }))
                 }),
         ),
         // How long the Recordings page's calls take, in ms.
         "/time/recordings" => json((|| {
             let started = std::time::Instant::now();
-            let list = tauri::async_runtime::block_on(crate::model_lab::list_model_datasets(app.clone()))?;
+            let list =
+                tauri::async_runtime::block_on(crate::model_lab::list_model_datasets(app.clone()))?;
             let listed = started.elapsed().as_millis();
             let started = std::time::Instant::now();
-            tauri::async_runtime::block_on(label_training::find_same_session_recordings(app.clone()))?;
+            tauri::async_runtime::block_on(label_training::find_same_session_recordings(
+                app.clone(),
+            ))?;
             let sessions = started.elapsed().as_millis();
-            let bytes = serde_json::to_string(&list).map_err(|e| e.to_string())?.len();
-            Ok(serde_json::json!({ "listMs": listed, "recordings": list.len(), "listBytes": bytes, "sameSessionsMs": sessions }))
+            let bytes = serde_json::to_string(&list)
+                .map_err(|e| e.to_string())?
+                .len();
+            Ok(
+                serde_json::json!({ "listMs": listed, "recordings": list.len(), "listBytes": bytes, "sameSessionsMs": sessions }),
+            )
         })()),
         // How long the Labelling page's and Inspect's calls take for one recording or model, in ms.
         "/time/labelling" => json((|| {
-            let id = query(path, "dataset").ok_or("give dataset=<recording id>")?.to_string();
+            let id = query(path, "dataset")
+                .ok_or("give dataset=<recording id>")?
+                .to_string();
             let source = || crate::labelling::LabellingSource::Dataset { id: id.clone() };
             let mut times = serde_json::Map::new();
             let started = std::time::Instant::now();
             let opened = crate::labelling::open_labelling_recording(source(), app.clone())?;
-            times.insert("openMs".into(), (started.elapsed().as_millis() as u64).into());
-            times.insert("openBytes".into(), serde_json::to_string(&opened).map_err(|e| e.to_string())?.len().into());
+            times.insert(
+                "openMs".into(),
+                (started.elapsed().as_millis() as u64).into(),
+            );
+            times.insert(
+                "openBytes".into(),
+                serde_json::to_string(&opened)
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    .into(),
+            );
             let started = std::time::Instant::now();
             let packed = crate::labelling::pack_recording(&opened).len();
-            times.insert("packMs".into(), (started.elapsed().as_millis() as u64).into());
+            times.insert(
+                "packMs".into(),
+                (started.elapsed().as_millis() as u64).into(),
+            );
             times.insert("packedBytes".into(), packed.into());
             let started = std::time::Instant::now();
             let _ = crate::labelling::labelling_camera_evidence(source(), app.clone());
-            times.insert("cameraMs".into(), (started.elapsed().as_millis() as u64).into());
+            times.insert(
+                "cameraMs".into(),
+                (started.elapsed().as_millis() as u64).into(),
+            );
             let started = std::time::Instant::now();
             let _ = crate::labelling::labelling_haptics(source(), app.clone());
-            times.insert("hapticsMs".into(), (started.elapsed().as_millis() as u64).into());
+            times.insert(
+                "hapticsMs".into(),
+                (started.elapsed().as_millis() as u64).into(),
+            );
             if query(path, "replay") != Some("1") {
                 return Ok(serde_json::Value::Object(times));
             }
             let started = std::time::Instant::now();
-            let replay = tauri::async_runtime::block_on(crate::labelling::labelling_model_replay(source(), app.clone()));
-            times.insert("replayMs".into(), (started.elapsed().as_millis() as u64).into());
-            times.insert("replayBytes".into(), replay.ok().and_then(|r| serde_json::to_string(&r).ok()).map_or(0, |s| s.len()).into());
+            let replay = tauri::async_runtime::block_on(crate::labelling::labelling_model_replay(
+                source(),
+                app.clone(),
+            ));
+            times.insert(
+                "replayMs".into(),
+                (started.elapsed().as_millis() as u64).into(),
+            );
+            times.insert(
+                "replayBytes".into(),
+                replay
+                    .ok()
+                    .and_then(|r| serde_json::to_string(&r).ok())
+                    .map_or(0, |s| s.len())
+                    .into(),
+            );
             Ok(serde_json::Value::Object(times))
         })()),
         "/time/inspect" => json((|| {
             let id = query(path, "id").ok_or("give id=<model version>")?;
             let started = std::time::Instant::now();
-            let view = app.state::<crate::label_runtime::LabelRuntimeHost>().inspect_model(app, id, query(path, "output"))?;
+            let view = app
+                .state::<crate::label_runtime::LabelRuntimeHost>()
+                .inspect_model(app, id, query(path, "output"))?;
             let ms = started.elapsed().as_millis();
-            let bytes = serde_json::to_string(&view).map_err(|e| e.to_string())?.len();
+            let bytes = serde_json::to_string(&view)
+                .map_err(|e| e.to_string())?
+                .len();
             Ok(serde_json::json!({ "inspectMs": ms, "bytes": bytes }))
         })()),
         "/train/status" => json(

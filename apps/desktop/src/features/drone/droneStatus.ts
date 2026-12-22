@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isLiteWingState, type LiteWingState } from "./liteWing";
 
 /** Mirrors `drone::DroneFlow`. */
 export interface DroneFlow {
@@ -71,6 +72,7 @@ const POLL_MS = 500;
 const RATE_WINDOW_MS = 1000;
 
 let snapshot: DroneStatus | null = null;
+let liteWing: LiteWingState | null = null;
 let rateFrom: { at: number; frames: number } | null = null;
 let timer: number | null = null;
 const listeners = new Set<() => void>();
@@ -94,7 +96,18 @@ export function publishDroneState(state: DroneState | null, now = Date.now()) {
   for (const listener of listeners) listener();
 }
 
+export function publishLiteWing(state: LiteWingState | null) {
+  if (state === liteWing) return;
+  liteWing = state;
+  for (const listener of listeners) listener();
+}
+
+export const getLiteWingSnapshot = () => liteWing;
+
 function poll() {
+  void Promise.resolve(invoke<LiteWingState>("get_litewing_state"))
+    .then((state) => { publishLiteWing(isLiteWingState(state) ? state : null); })
+    .catch(() => { publishLiteWing(null); });
   void Promise.resolve(invoke<DroneState>("get_drone_state"))
     .then((state) => { publishDroneState(state ?? null); })
     .catch(() => { publishDroneState(null); });
@@ -123,8 +136,27 @@ export function firmwareVersion(firmware: string | null): string | null {
   return firmware?.match(/V\d+(?:\.\d+)+/)?.[0] ?? firmware;
 }
 
-/** The drone as a device, the way the top and bottom bars show one. */
-export function droneDevice(status: DroneStatus | null): { tone: DroneTone; text: string } {
+function liteWingDevice(state: LiteWingState): { tone: DroneTone; text: string } {
+  if (!state.connected) return { tone: "caution", text: "NO ANSWER" };
+  if (state.failsafeTripped) return { tone: "caution", text: "FAILSAFE" };
+  switch (state.phase) {
+    case "ready": return { tone: "caution", text: "ARMED" };
+    case "takingOff": return { tone: "caution", text: "TAKING OFF" };
+    case "flying": return { tone: "caution", text: "FLYING" };
+    case "landing": return { tone: "caution", text: "LANDING" };
+    default: return { tone: "active", text: "ONLINE" };
+  }
+}
+
+/** Whether the LiteWing is the drone to show: it is there, and no other drone is. */
+export function showsLiteWing(status: DroneStatus | null, state: LiteWingState | null): state is LiteWingState {
+  if (!state || state.searching || state.declined) return false;
+  return state.connected || !status || status.phase === "disconnected" || status.phase === "closed";
+}
+
+/** The drone as a device, the way the top and bottom bars show one: the LiteWing when it is there, or the Wi-Fi drone. */
+export function droneDevice(status: DroneStatus | null, state: LiteWingState | null = null): { tone: DroneTone; text: string } {
+  if (showsLiteWing(status, state)) return liteWingDevice(state);
   if (!status) return { tone: "offline", text: "OFFLINE" };
   if (status.failsafeTripped) return { tone: "caution", text: "FAILSAFE" };
   switch (status.phase) {
